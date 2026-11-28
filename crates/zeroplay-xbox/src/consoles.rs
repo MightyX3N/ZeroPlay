@@ -139,9 +139,21 @@ pub struct InstalledApp {
     pub content_type: Option<String>,
     #[serde(default)]
     pub last_active_time: Option<String>,
+    /// The drive it is installed on. A game that is only listed for cloud
+    /// play has none.
+    #[serde(default)]
+    pub storage_device_id: Option<String>,
+    #[serde(default)]
+    pub size_in_bytes: Option<u64>,
 }
 
 impl InstalledApp {
+    /// Really on one of the console's drives (not a cloud-play entry).
+    pub fn on_a_drive(&self) -> bool {
+        self.storage_device_id.as_deref().is_some_and(|d| !d.trim().is_empty())
+            && self.size_in_bytes != Some(0)
+    }
+
     pub fn looks_like_a_game(&self) -> bool {
         self.is_game
             || self

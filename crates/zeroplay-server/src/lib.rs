@@ -38,6 +38,9 @@ use viewer::ViewerPeer;
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
+/// Moving the focus with arrow keys or a controller: js-spatial-navigation by Luke Chang (MPL 2.0), unchanged.
+const SPATIAL_NAVIGATION: &str = include_str!("../web/vendor/spatial_navigation.js");
+const SPATIAL_NAVIGATION_LICENSE: &str = include_str!("../web/vendor/spatial_navigation.LICENSE.txt");
 const MANIFEST: &str = include_str!("../web/manifest.webmanifest");
 const SERVICE_WORKER: &str = include_str!("../web/sw.js");
 const ICON_192: &[u8] = include_bytes!("../web/icons/icon-192.png");
@@ -115,6 +118,14 @@ fn router(app: Arc<App>, door: Door) -> Router {
         .route(
             "/style.css",
             get(|| async { page(STYLE_CSS, "text/css; charset=utf-8") }),
+        )
+        .route(
+            "/vendor/spatial_navigation.js",
+            get(|| async { page(SPATIAL_NAVIGATION, "text/javascript; charset=utf-8") }),
+        )
+        .route(
+            "/vendor/spatial_navigation.LICENSE.txt",
+            get(|| async { page(SPATIAL_NAVIGATION_LICENSE, "text/plain; charset=utf-8") }),
         )
         .route(
             "/manifest.webmanifest",

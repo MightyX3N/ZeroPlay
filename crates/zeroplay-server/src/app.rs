@@ -1145,7 +1145,32 @@ impl App {
                 }
             }
             println!("[games] {console_id} reported {reported} installed apps");
+            // What the console said, for finding out why a game shows or not.
+            let report: String = apps
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{} | game: {} | type: {} | drive: {} | size: {} | id: {}\n",
+                        a.name.as_deref().unwrap_or("?"),
+                        a.is_game,
+                        a.content_type.as_deref().unwrap_or("-"),
+                        a.storage_device_id.as_deref().unwrap_or("-"),
+                        a.size_in_bytes.map(|s| s.to_string()).unwrap_or_else(|| "-".to_owned()),
+                        a.one_store_product_id.as_deref().unwrap_or("-"),
+                    )
+                })
+                .collect();
+            let _ = tokio::fs::write(self.config.data_dir.join(format!("installed-{console_id}.txt")), report).await;
             apps.retain(|a| a.looks_like_a_game() && a.one_store_product_id.is_some());
+            // Games that are only there for cloud play are not installed. (If the
+            // console names no drive for anything, the list is kept as it is.)
+            if apps.iter().any(|a| a.on_a_drive()) {
+                let before = apps.len();
+                apps.retain(|a| a.on_a_drive());
+                if apps.len() != before {
+                    println!("[games] {console_id}: left out {} not on a drive (cloud play)", before - apps.len());
+                }
+            }
             // Most recently played first.
             apps.sort_by(|a, b| b.last_active_time.cmp(&a.last_active_time));
             apps.dedup_by(|a, b| a.one_store_product_id == b.one_store_product_id);

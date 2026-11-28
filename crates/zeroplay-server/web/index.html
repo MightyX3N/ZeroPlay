@@ -41,7 +41,7 @@
     <div id="phone-tabs" class="segmented phone-only">
       <button data-tab="recent" class="active">Recent</button><button data-tab="installed">Installed</button><button data-tab="missing">Not installed</button>
     </div>
-    <div id="game-tiles" class="card-row" data-row></div>
+    <div id="game-tiles" class="card-row"></div>
     <p id="games-note" class="note hidden"></p>
     <div id="no-games" class="empty hidden">
       <h2 id="empty-title">No games to show</h2>
@@ -49,7 +49,7 @@
       <div class="row left"><button id="btn-wake" class="pill">Wake the console</button></div>
     </div>
 
-    <nav class="shortcuts" aria-label="Go to" data-row>
+    <nav class="shortcuts" aria-label="Go to">
       <button id="btn-library" class="shortcut primary" aria-label="All games"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="label"><span class="wide-only">All games</span><span class="phone-only">Games</span></span></button>
       <button id="btn-players" class="shortcut" aria-label="Players"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17.5" cy="9" r="2.5"/><path d="M18 14.5a5 5 0 0 1 3.5 5"/></svg></span><span class="label">Players</span></button>
       <button id="btn-controls" class="shortcut" aria-label="Controls"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10a5 5 0 0 1 4.6 7l-1 2.4a2.5 2.5 0 0 1-4.2.6L14.7 15H9.3l-1.7 2a2.5 2.5 0 0 1-4.2-.6l-1-2.4A5 5 0 0 1 7 7z"/><path d="M7 10v3M5.5 11.5h3"/></svg></span><span class="label">Controls</span></button>
@@ -82,7 +82,6 @@
       </div>
     </div>
     <div class="foot">
-      <div class="foot-note">Locked: its subscription has ended, so the Xbox would refuse to start it.</div>
       <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>Play</span></button><button class="hint" type="button" data-hint="install"><b class="glyph">X</b><span>Install on the Xbox</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button><button class="hint" type="button" data-hint=""><b class="glyph wide">LB RB</b><span>Switch console</span></button></footer>
     </div>
   </section>
@@ -190,76 +189,51 @@
           </div>
         </section>
 
+        <section data-pane="addons" class="rows hidden">
+          <div class="group-label">Addons</div>
+          <div id="addon-list" class="rows"></div>
+          <button id="addon-link" class="dashed">Add an addon from a link</button>
+          <p class="pane-note">Each console or service is an addon. Its games get an entry in the Library.</p>
+        </section>
+
+        <section data-pane="look" class="rows hidden">
+          <div class="group-label">Background</div>
+          <div id="theme-bgs" class="bg-row">
+            <button class="bg-choice" data-bg="dark" style="background:#17181c;color:#fff">Dark</button>
+            <button class="bg-choice" data-bg="light" style="background:#f1f2f5;color:#17181c">Light</button>
+            <button class="bg-choice" data-bg="black" style="background:#000;color:#fff">Black</button>
+            <button class="bg-choice" data-bg="midnight" style="background:#1b2440;color:#fff">Midnight</button>
+          </div>
+          <div class="group-label gap">Accent colour</div>
+          <div id="theme-accents" class="swatch-row">
+            <button class="swatch" data-accent="#3DF5A7"><span style="background:#3DF5A7"></span>Mint</button>
+            <button class="swatch" data-accent="#E5FF00"><span style="background:#E5FF00"></span>Lime</button>
+            <button class="swatch" data-accent="#FFC53D"><span style="background:#FFC53D"></span>Amber</button>
+            <button class="swatch" data-accent="#FF7A59"><span style="background:#FF7A59"></span>Coral</button>
+            <button class="swatch" data-accent="#FF5C8A"><span style="background:#FF5C8A"></span>Pink</button>
+            <button class="swatch" data-accent="#B58CFF"><span style="background:#B58CFF"></span>Violet</button>
+            <button class="swatch" data-accent="#5B8CFF"><span style="background:#5B8CFF"></span>Blue</button>
+            <button class="swatch" data-accent="#39D5FF"><span style="background:#39D5FF"></span>Cyan</button>
+          </div>
+          <div class="group-label gap">More</div>
+          <button id="theme-custom" class="line"><span>Own accent colour</span><span class="value">Pick</span></button>
+          <button id="theme-follow" class="line"><span>Follow the device</span><span class="value">Off</span></button>
+          <button id="theme-art" class="line"><span>Game art behind Home</span><span class="value">On</span></button>
+          <button id="theme-size" class="line"><span>Size of everything</span><span class="value">◀ Normal ▶</span></button>
+          <p id="theme-saved" class="pane-note">Saved on this device.</p>
+        </section>
+
         <section data-pane="about" class="rows hidden">
           <div class="group-label">About ZeroPlay</div>
           <div class="line"><span>Version</span><span id="about-version" class="value">ZeroPlay</span></div>
-          <button id="btn-ms-signout" class="line admin-only" type="button"><span>Microsoft account</span><span class="value">Signed in · sign out</span></button>
           <a class="line" href="https://github.com/MightyX3N/ZeroPlay" target="_blank" rel="noopener"><span>Source and licences</span><span class="value">github.com/MightyX3N/ZeroPlay</span></a>
+          <a class="line" href="/vendor/spatial_navigation.LICENSE.txt" target="_blank" rel="noopener"><span>Moving around with a controller</span><span class="value">js-spatial-navigation by Luke Chang · MPL 2.0</span></a>
           <p class="pane-note">Play your consoles from any device, with any controller or with mouse and keyboard. ZeroPlay is not made or endorsed by Microsoft. MIT licence. The Xbox connection is a port of work by UnknownSKL (Greenlight, xbox-xcloud-player). Font: Outfit, SIL Open Font License.</p>
         </section>
 
       </div>
     </div>
     <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>OK</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button><button class="hint" type="button" data-hint="prev-section"><b class="glyph">LB</b><span>Previous section</span></button><button class="hint" type="button" data-hint="next-section"><b class="glyph">RB</b><span>Next section</span></button></footer>
-  </section>
-
-  <!-- Addons: each console or service is one. -->
-  <section id="addons" class="layer page hidden" aria-label="Addons">
-    <header class="layer-head">
-      <div class="title-line"><h1>Addons</h1><span class="muted">Each console or service is an addon. Its games get a tab in the Library.</span></div>
-      <button id="addon-link" class="tool">Add from a link</button>
-    </header>
-    <div id="addon-list" class="addon-grid"></div>
-    <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>Open</span></button><button class="hint" type="button" data-hint="remove-addon"><b class="glyph">X</b><span>Remove</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button></footer>
-  </section>
-
-  <!-- Look and themes. -->
-  <section id="themes" class="layer page hidden" aria-label="Look and themes">
-    <header class="layer-head">
-      <h1>Look and themes</h1>
-      <span id="theme-saved" class="muted">Saved on this device</span>
-    </header>
-    <div class="theme-cols">
-      <div class="theme-main">
-        <div class="group-label">Background</div>
-        <div id="theme-bgs" class="bg-row">
-          <button class="bg-choice" data-bg="dark" style="background:#17181c;color:#fff">Dark</button>
-          <button class="bg-choice" data-bg="light" style="background:#f1f2f5;color:#17181c">Light</button>
-          <button class="bg-choice" data-bg="black" style="background:#000;color:#fff">Black</button>
-          <button class="bg-choice" data-bg="midnight" style="background:#1b2440;color:#fff">Midnight</button>
-        </div>
-        <div class="group-label gap">Accent colour</div>
-        <div id="theme-accents" class="swatch-row">
-          <button class="swatch" data-accent="#3DF5A7"><span style="background:#3DF5A7"></span>Mint</button>
-          <button class="swatch" data-accent="#E5FF00"><span style="background:#E5FF00"></span>Lime</button>
-          <button class="swatch" data-accent="#FFC53D"><span style="background:#FFC53D"></span>Amber</button>
-          <button class="swatch" data-accent="#FF7A59"><span style="background:#FF7A59"></span>Coral</button>
-          <button class="swatch" data-accent="#FF5C8A"><span style="background:#FF5C8A"></span>Pink</button>
-          <button class="swatch" data-accent="#B58CFF"><span style="background:#B58CFF"></span>Violet</button>
-          <button class="swatch" data-accent="#5B8CFF"><span style="background:#5B8CFF"></span>Blue</button>
-          <button class="swatch" data-accent="#39D5FF"><span style="background:#39D5FF"></span>Cyan</button>
-        </div>
-        <div class="group-label gap">More</div>
-        <div class="more-grid">
-          <label class="line own"><span>Own accent colour</span><span class="value">Pick</span><input id="theme-custom" type="color" value="#3DF5A7" aria-label="Your own accent colour"></label>
-          <button id="theme-follow" class="line"><span>Follow the device</span><span class="value">Off</span></button>
-          <button id="theme-art" class="line"><span>Game art behind Home</span><span class="value">On</span></button>
-          <button id="theme-size" class="line"><span>Size of everything</span><span class="value">◀ Normal ▶</span></button>
-        </div>
-      </div>
-      <div class="theme-preview">
-        <div class="group-label">Preview</div>
-        <div class="preview-box">
-          <div class="preview-cards">
-            <div class="preview-card on"><div style="background:#5a3f86"></div><span>It Takes Two</span></div>
-            <div class="preview-card"><div style="background:#3f6b3a"></div><span>Minecraft</span></div>
-          </div>
-          <div class="preview-pill accent">Resume</div>
-          <div class="preview-pill">Players and turns</div>
-        </div>
-      </div>
-    </div>
-    <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>Choose</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button></footer>
   </section>
 
   <!-- Who is playing. -->
@@ -411,6 +385,7 @@
     <h2 id="dialog-title"></h2>
     <p id="dialog-text" class="muted"></p>
     <input id="dialog-input" class="dialog-input hidden" autocomplete="off">
+    <div id="dialog-colors" class="dialog-colors hidden"></div>
     <div id="dialog-buttons" class="dialog-list"></div>
   </div>
 </div>
@@ -421,6 +396,7 @@
 </div>
 <div id="toast" class="toast hidden" role="status"></div>
 
+<script src="/vendor/spatial_navigation.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

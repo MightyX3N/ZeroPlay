@@ -237,9 +237,6 @@ $("add-profile").onsubmit = (event) => {
   $("add-name").value = $("add-password").value = "";
   $("add-admin").checked = false;
 };
-$("btn-ms-signout").onclick = () => {
-  confirmAsk("Sign out of Microsoft?", "Nobody can play through this ZeroPlay until it is signed in again.", "Sign out", true).then((yes) => { if (yes) send({ t: "logout" }); });
-};
 
 function connect() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -404,7 +401,7 @@ function renderWaking(stream) {
   const launched = lastLaunched && Date.now() - lastLaunched.at < 120000 ? lastLaunched.game : null;
   $("waking-title").textContent = launched ? launched.name : stream.consoleName;
   $("waking-step").textContent = `On ${stream.consoleName}`;
-  const art = launched && (launched.image || launched.square || launched.hero);
+  const art = launched && (launched.square || launched.image || launched.hero);
   const cover = $("waking-art");
   cover.classList.toggle("none", !art);
   cover.style.backgroundImage = art ? `url("${art}")` : "";
@@ -469,7 +466,8 @@ function allEntries(s) {
   const seen = new Map();
   for (const c of s.consoles || []) {
     for (const g of gamesOf(s, c.id)) {
-      const at = Math.max(mine.get(g.id) || 0, Date.parse(g.lastPlayed || "") || 0);
+      // Only what was started through ZeroPlay: the console's own "last active" time is not when a game was played.
+      const at = mine.get(g.id) || 0;
       const old = seen.get(g.id);
       if (!old || (c.id === selected && old.console !== selected)) seen.set(g.id, { g, console: c.id, at: Math.max(at, old ? old.at : 0) });
     }
@@ -661,6 +659,7 @@ function renderLibrary(s) {
         el("span", { className: "n", textContent: String(x.count) }));
       item.dataset.key = x.id;
       item.onclick = () => { libSource = x.id; libKey = ""; renderLibrary(status); };
+      item.onfocus = () => { if (libSource !== x.id) item.onclick(); };
       return item;
     }), "key");
   }
@@ -708,7 +707,7 @@ $("btn-search").onclick = searchGames;
 $("lib-search").onclick = searchGames;
 $("lib-show").onclick = () => { libShow = (libShow + 1) % SHOWS.length; if (status) renderLibrary(status); };
 $("lib-sort").onclick = () => { libSort = (libSort + 1) % SORTS.length; if (status) renderLibrary(status); };
-$("lib-more").onclick = () => openLayer("addons");
+$("lib-more").onclick = () => openSettings("addons");
 
 // ── Consoles (in Settings) ───────────────────────────────────────────────────
 
@@ -861,7 +860,7 @@ $("btn-add-console").onclick = async () => {
   const picked = await ask({ title: "Add a console", text: "Xbox consoles on the signed-in Microsoft account show up by themselves once remote features are on (Settings › Devices & connections › Remote features). Other consoles come with their addon.",
     options: [{ label: "Look for consoles now", value: "refresh" }, { label: "Addons", value: "addons" }, { label: "Close", value: null }] });
   if (picked === "refresh") { send({ t: "refresh" }); toast("Looking for consoles and games…", true); }
-  else if (picked === "addons") openLayer("addons");
+  else if (picked === "addons") showSection("addons");
 };
 
 function chooseConsole(id) {
@@ -907,24 +906,31 @@ $("btn-add-server").onclick = () => notYet("Adding other servers");
 
 // ── Addons ───────────────────────────────────────────────────────────────────
 
-let addonsDone = false;
-function renderAddons() {
-  if (addonsDone) return;
-  addonsDone = true;
-  const card = (name, state, desc, note, button, onclick) => {
-    const b = el("button", { textContent: button, onclick });
-    b.dataset.addon = name;
-    return el("div", { className: "addon" },
-      el("div", { className: "addon-top" }, el("h2", { textContent: name }), el("span", { className: "state", textContent: state })),
-      el("div", { className: "desc", textContent: desc }), el("div", { className: "small-note", textContent: note }), b);
+let addonsKey = "";
+function renderAddons(s) {
+  const key = String(!!s.admin);
+  if (key === addonsKey) return;
+  addonsKey = key;
+  const row = (name, about, state, on, onclick) => {
+    const b = el("button", { className: "console-row", type: "button", onclick },
+      el("span", { className: "dot " + (on ? "on" : "") }),
+      el("span", { className: "main" }, el("b", { textContent: name }), el("small", { textContent: about })),
+      el("span", { className: "state", textContent: state }));
+    b.dataset.key = name;
+    return b;
   };
-  $("addon-list").replaceChildren(
-    card("Xbox Remote Play", "Installed", "Play your own Xbox. Up to 4 players, game library, wake from sleep.", "Needs a ZeroPlay server at home, or runs on this device.", "Set up consoles",
-      () => { closeLayer(); if (layer() !== "settings") openLayer("settings"); showSection("consoles"); focusEl(firstFocus($("console-list")) || $("btn-add-console")); }),
-    card("PlayStation Remote Play", "Not installed", "Play your own PS4 or PS5. Linked once with a PIN from the console.", "Not tested on a real PlayStation yet. 1 player.", "Install",
-      () => notYet("The PlayStation Remote Play addon")),
-    card("GeForce NOW", "Not installed", "Cloud games from your own GeForce NOW account.", "Works without a server. Unofficial: NVIDIA can break it.", "Install",
-      () => notYet("The GeForce NOW addon")));
+  swapKeyed($("addon-list"), [
+    row("Xbox Remote Play", "Play your own Xbox. Up to 4 players, game library, wake from sleep.", "Installed", true, async () => {
+      const options = [{ label: "Set up consoles", value: "consoles" }];
+      if (s.admin) options.push({ label: "Sign out of the Microsoft account", value: "signout", danger: true });
+      options.push({ label: "Close", value: null });
+      const picked = await ask({ title: "Xbox Remote Play", text: "Built in. It uses the Microsoft account ZeroPlay is signed in with.", options });
+      if (picked === "consoles") { showSection("consoles"); focusEl(firstFocus($("console-list")) || $("btn-add-console")); }
+      else if (picked === "signout" && await confirmAsk("Sign out of Microsoft?", "Nobody can play through this ZeroPlay until it is signed in again.", "Sign out", true)) send({ t: "logout" });
+    }),
+    row("PlayStation Remote Play", "Play your own PS4 or PS5. Linked once with a PIN from the console.", "Not available yet", false, () => notYet("The PlayStation Remote Play addon")),
+    row("GeForce NOW", "Cloud games from your own GeForce NOW account. Works without a server.", "Not available yet", false, () => notYet("The GeForce NOW addon")),
+  ], "key");
 }
 $("addon-link").onclick = () => notYet("Adding an addon from a link");
 
@@ -960,9 +966,7 @@ function renderWho(s) {
 
 function addProfile() {
   if (!status || !status.admin) return toast("Only an admin can add a profile.", true);
-  while (layer() && layer() !== "settings") closeLayer();
-  if (layer() !== "settings") openLayer("settings");
-  showSection("people");
+  openSettings("people");
   focusEl($("add-name"));
 }
 
@@ -1077,7 +1081,6 @@ function runHint(action) {
     case "next-section": stepSection(1); break;
     case "prev-source": cycleSource(-1); break;
     case "next-source": cycleSource(1); break;
-    case "remove-addon": toast("Xbox Remote Play is built in for now and cannot be removed yet.", true); break;
     case "add-profile": addProfile(); break;
     case "reset-binds": resetControls(); break;
     case "prev-pad": stepControlsTab(-1); break;
@@ -2550,7 +2553,7 @@ fromApp().finally(checkAccess);
 // focus to the nearest thing in that direction; Enter or A chooses it, Escape
 // or B goes back.
 
-const LAYERS = { library: "library", settings: "profiles", addons: "addons", themes: "themes", who: "who" };
+const LAYERS = { library: "library", settings: "profiles", who: "who" };
 const layers = []; // open layers, the top one last: { name, back }
 const layer = () => (layers.length ? layers[layers.length - 1].name : null);
 let settingsSection = "consoles";
@@ -2574,8 +2577,7 @@ function openLayer(name, keepFilter) {
   applyLayer();
   const first = name === "library" ? $("game-grid").firstElementChild
     : name === "settings" ? $("settings-nav").querySelector(".side-item.active")
-    : name === "who" ? $("who-list").querySelector(".me")
-    : name === "addons" ? $("addon-list").querySelector("button") : null;
+    : name === "who" ? $("who-list").querySelector(".me") : null;
   focusEl(first && first.getClientRects().length ? first : firstFocus(scopeRoot()));
 }
 
@@ -2600,22 +2602,31 @@ function showSection(name) {
   const items = [...document.querySelectorAll("#settings-nav .side-item")];
   const wanted = items.find((i) => i.dataset.section === name);
   if (!wanted || (wanted.classList.contains("admin-only") && !document.body.classList.contains("is-admin"))) name = "consoles";
-  // Addons and the look have a screen of their own.
-  if (name === "addons" || name === "look") { openLayer(name === "look" ? "themes" : "addons"); return; }
   settingsSection = name;
   if (name !== "consoles") consoleDetail = null;
   for (const item of items) item.classList.toggle("active", item.dataset.section === name);
   for (const pane of document.querySelectorAll("#profiles [data-pane]")) show(pane, pane.dataset.pane === name);
   if (status) renderConsoles(status);
 }
+// Opens Settings on one of its sections, from anywhere.
+function openSettings(section) {
+  while (layer() && layer() !== "settings") closeLayer();
+  if (layer() !== "settings") openLayer("settings");
+  showSection(section);
+  focusEl($("settings-nav").querySelector(".side-item.active"));
+}
 function stepSection(step) {
-  const items = sectionItems().filter((i) => i.dataset.section !== "addons" && i.dataset.section !== "look");
+  const items = sectionItems();
   const i = items.findIndex((x) => x.dataset.section === settingsSection);
   const next = items[(i + step + items.length) % items.length];
   showSection(next.dataset.section);
   focusEl(next);
 }
-for (const item of document.querySelectorAll("#settings-nav .side-item")) item.onclick = () => showSection(item.dataset.section);
+// Moving onto a section opens it, so only one is ever marked.
+for (const item of document.querySelectorAll("#settings-nav .side-item")) {
+  item.onclick = () => showSection(item.dataset.section);
+  item.onfocus = () => { if (settingsSection !== item.dataset.section) showSection(item.dataset.section); };
+}
 
 // What the arrows move within: the question on top, else Controls, else the open layer, else the screen showing.
 function scopeRoot() {
@@ -2637,6 +2648,8 @@ const isTextField = (e) => !!e && e.matches && e.matches('input:not([type="check
 // would pop up the keyboard (and on iOS take the controller's input away).
 function firstFocus(root) {
   if (!root) return null;
+  // In Settings the place to start is the section that is open.
+  if (root === $("profiles")) { const active = $("settings-nav").querySelector(".side-item.active"); if (active && active.getClientRects().length) return active; }
   const list = focusables(root);
   const touch = window.matchMedia("(pointer: coarse)").matches;
   return (touch ? list.find((e) => !isTextField(e)) : list[0]) || null;
@@ -2659,26 +2672,40 @@ function ensureFocus() {
   if (first) first.focus({ preventScroll: true });
 }
 
-// Whether `e` is not scrolled out of a list that `from` is not part of.
-function inSight(e, from) {
-  const r = e.getBoundingClientRect();
-  for (let p = e.parentElement; p && !p.contains(from); p = p.parentElement) {
-    const o = getComputedStyle(p);
-    if (!/auto|scroll|hidden/.test(o.overflowX + o.overflowY)) continue;
-    const c = p.getBoundingClientRect();
-    if (r.bottom <= c.top + 1 || r.top >= c.bottom - 1 || r.right <= c.left + 1 || r.left >= c.right - 1) return false;
-  }
-  return true;
-}
+// Where the focus goes for up, down, left and right is decided by
+// js-spatial-navigation (the library LG's TV framework grew from). Here it is
+// only told which groups of things belong together. It listens to nothing
+// itself: the keys and the controller are passed to it from this file, so
+// typing in a field and playing with the arrow keys keep working.
+const inScope = (e) => { const root = scopeRoot(); return !!root && root.contains(e) && !e.closest("[inert]") && !e.matches(".hint[data-hint]") && e.getClientRects().length > 0; };
+SpatialNavigation.init();
+SpatialNavigation.pause();
+SpatialNavigation.set({ navigableFilter: inScope, straightOverlapThreshold: 0.3 });
+const stay = { left: "", right: "" }; // a row: left and right never leave it
+for (const [id, selector, more] of [
+  ["dialog", "#dialog button, #dialog input"],
+  ["home-top", "#home-main .topbar button, #home-main .jump-head button, #phone-tabs button"],
+  ["home-cards", "#game-tiles .card", { enterTo: "last-focused", leaveFor: stay }],
+  ["home-shortcuts", "#home-main .shortcut", { enterTo: "last-focused", defaultElement: "#btn-library", leaveFor: stay }],
+  ["lib-tools", "#library .tools button"],
+  ["lib-side", "#library .sources button", { enterTo: "default-element", defaultElement: "#lib-sources .active" }],
+  ["lib-grid", "#game-grid .card", { enterTo: "last-focused" }],
+  ["set-nav", "#settings-nav .side-item", { enterTo: "default-element", defaultElement: "#settings-nav .side-item.active" }],
+  ["set-pane", "#profiles .pane button, #profiles .pane a[href], #profiles .pane input, #profiles .pane select"],
+  ["who", "#who-list button"],
+  ["ctl-tabs", "#controls-pads button", { enterTo: "default-element", defaultElement: "#controls-pads .active" }],
+  ["ctl-buttons", "#controls-binds button", { enterTo: "last-focused" }],
+  ["ctl-sticks", "#controls-sticks button", { enterTo: "last-focused" }],
+  ["ctl-gyro", "#controls-gyro button, #controls-scope button", { enterTo: "last-focused" }],
+  ["rest", FOCUSABLE],
+]) SpatialNavigation.add({ id, selector, ...(more || {}) });
 
 function moveFocus(dir) {
   const root = scopeRoot();
   if (!root) return false;
-  const list = focusables(root);
-  if (!list.length) return false;
   const from = document.activeElement;
-  if (!from || !list.includes(from)) {
-    focusEl(firstFocus(root) || list[0]);
+  if (!from || from === document.body || !inScope(from)) {
+    focusEl(firstFocus(root));
     return true;
   }
   // A value that steps with left and right.
@@ -2686,43 +2713,9 @@ function moveFocus(dir) {
     from.adjust(dir === "right" ? 1 : -1);
     return true;
   }
-  const a = from.getBoundingClientRect();
-  const horizontal = dir === "left" || dir === "right";
-  // In a row (the game cards, the round buttons) left and right stay in it.
-  const row = horizontal ? from.closest("[data-row]") : null;
-  let best = null;
-  let bestScore = Infinity;
-  for (const e of list) {
-    if (e === from) continue;
-    if (row && !row.contains(e)) continue;
-    const b = e.getBoundingClientRect();
-    // How far along the way, and how far off to the side.
-    let along;
-    let aside;
-    if (horizontal) {
-      along = dir === "right" ? b.left - a.right : a.left - b.right;
-      if (dir === "right" ? b.left + b.width / 2 <= a.left + a.width / 2 : b.left + b.width / 2 >= a.left + a.width / 2) continue;
-      aside = b.bottom < a.top ? a.top - b.bottom : b.top > a.bottom ? b.top - a.bottom : 0;
-    } else {
-      along = dir === "down" ? b.top - a.bottom : a.top - b.bottom;
-      if (dir === "down" ? b.top + b.height / 2 <= a.top + a.height / 2 : b.top + b.height / 2 >= a.top + a.height / 2) continue;
-      aside = b.right < a.left ? a.left - b.right : b.left > a.right ? b.left - a.right : 0;
-    }
-    // Something off to the side only counts when it can be seen right now
-    // (not a card scrolled out of a list somewhere else on the screen).
-    if (aside >= 1 && !inSight(e, from)) continue;
-    // Something beside the start (overlapping it on the way) is not "in that direction".
-    if (along < -Math.min(horizontal ? a.width : a.height, horizontal ? b.width : b.height) * 0.5) continue;
-    // Straight ahead wins over anything off to the side.
-    const off = horizontal ? Math.abs((a.top + a.bottom) - (b.top + b.bottom)) : Math.abs((a.left + a.right) - (b.left + b.right));
-    const score = aside ? 1e6 + Math.max(0, along) + aside * 3 : Math.max(0, along) + off * 0.02;
-    if (score < bestScore) {
-      bestScore = score;
-      best = e;
-    }
-  }
-  if (!best) return false;
-  focusEl(best);
+  if (!SpatialNavigation.move(dir)) return false;
+  const now = document.activeElement;
+  if (now && now !== from) now.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
   return true;
 }
 
@@ -2807,7 +2800,7 @@ window.addEventListener("keydown", (event) => {
 // null. With `input`, the "ok" choice gives back what was typed.
 let dialogResolve = null;
 let dialogReturn = null;
-function ask({ title, text, options, input }) {
+function ask({ title, text, options, input, colors }) {
   if (dialogResolve) closeDialog(null);
   return new Promise((resolve) => {
     dialogReturn = document.activeElement;
@@ -2815,6 +2808,14 @@ function ask({ title, text, options, input }) {
     $("dialog-text").textContent = text || "";
     show($("dialog-text"), !!text);
     show($("dialog-input"), !!input);
+    show($("dialog-colors"), !!colors);
+    $("dialog-colors").replaceChildren(...(colors || []).map((c) => {
+      const b = el("button", { type: "button", className: c.toLowerCase() === theme.accent.toLowerCase() ? "active" : "" });
+      b.style.background = c;
+      b.setAttribute("aria-label", c);
+      b.onclick = () => closeDialog(c);
+      return b;
+    }));
     if (input) {
       $("dialog-input").placeholder = input.placeholder || "";
       $("dialog-input").value = input.value || "";
@@ -2828,7 +2829,8 @@ function ask({ title, text, options, input }) {
     dialogResolve = resolve;
     show($("dialog"), true);
     const touch = window.matchMedia("(pointer: coarse)").matches;
-    const first = input && !touch ? $("dialog-input") : $("dialog-buttons").firstElementChild;
+    const first = colors ? ($("dialog-colors").querySelector(".active") || $("dialog-colors").firstElementChild)
+      : input && !touch ? $("dialog-input") : $("dialog-buttons").firstElementChild;
     if (first) first.focus({ preventScroll: true });
   });
 }
@@ -2873,7 +2875,8 @@ function applyTheme() {
   if (meta) meta.content = getComputedStyle(root).getPropertyValue("--bg").trim() || "#17181c";
   for (const button of document.querySelectorAll("#theme-bgs .bg-choice")) button.classList.toggle("active", button.dataset.bg === bg);
   for (const button of document.querySelectorAll("#theme-accents .swatch")) button.classList.toggle("active", button.dataset.accent.toLowerCase() === theme.accent.toLowerCase());
-  $("theme-custom").value = theme.accent;
+  const preset = [...document.querySelectorAll("#theme-accents .swatch")].some((b) => b.dataset.accent.toLowerCase() === theme.accent.toLowerCase());
+  $("theme-custom").querySelector(".value").textContent = preset ? "Pick" : theme.accent.toUpperCase();
   $("theme-follow").querySelector(".value").textContent = theme.follow ? "On" : "Off";
   $("theme-art").querySelector(".value").textContent = theme.art ? "On" : "Off";
   $("theme-size").querySelector(".value").textContent = `◀ ${SIZES.find((s) => s[0] === theme.size)[1]} ▶`;
@@ -2882,7 +2885,18 @@ function applyTheme() {
 }
 for (const button of document.querySelectorAll("#theme-bgs .bg-choice")) button.onclick = () => { theme.bg = button.dataset.bg; theme.follow = false; applyTheme(); };
 for (const button of document.querySelectorAll("#theme-accents .swatch")) button.onclick = () => { theme.accent = button.dataset.accent; applyTheme(); };
-$("theme-custom").oninput = () => { theme.accent = $("theme-custom").value; applyTheme(); };
+// ZeroPlay's own colour chooser, so a controller or a remote can use it too.
+function hslHex(h, s, l) {
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, "0"); };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+$("theme-custom").onclick = async () => {
+  const colors = [];
+  for (const l of [0.78, 0.66, 0.55, 0.44]) for (let h = 0; h < 360; h += 30) colors.push(hslHex(h, 0.92, l));
+  const picked = await ask({ title: "Own accent colour", colors, options: [{ label: "Cancel", value: null }] });
+  if (picked) { theme.accent = picked; applyTheme(); }
+};
 $("theme-follow").onclick = () => { theme.follow = !theme.follow; applyTheme(); };
 $("theme-art").onclick = () => { theme.art = !theme.art; applyTheme(); };
 function stepSize(step, wrap) {
