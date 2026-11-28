@@ -44,10 +44,10 @@ const ICON_192: &[u8] = include_bytes!("../web/icons/icon-192.png");
 const ICON_512: &[u8] = include_bytes!("../web/icons/icon-512.png");
 const ICON_MASKABLE: &[u8] = include_bytes!("../web/icons/icon-maskable-512.png");
 const APPLE_ICON: &[u8] = include_bytes!("../web/icons/apple-touch-icon.png");
-// Inter (SIL Open Font License 1.1, web/fonts/Inter-OFL.txt), as in Korie.
-const INTER_400: &[u8] = include_bytes!("../web/fonts/Inter-400.woff2");
-const INTER_600: &[u8] = include_bytes!("../web/fonts/Inter-600.woff2");
-const INTER_800: &[u8] = include_bytes!("../web/fonts/Inter-800.woff2");
+// Outfit (SIL Open Font License 1.1, web/fonts/Outfit-OFL.txt).
+const OUTFIT_400: &[u8] = include_bytes!("../web/fonts/outfit-latin-400-normal.woff2");
+const OUTFIT_600: &[u8] = include_bytes!("../web/fonts/outfit-latin-600-normal.woff2");
+const OUTFIT_700: &[u8] = include_bytes!("../web/fonts/outfit-latin-700-normal.woff2");
 
 /// Runs the server until `shutdown` finishes.
 ///
@@ -135,9 +135,18 @@ fn router(app: Arc<App>, door: Door) -> Router {
             get(|| async { image(APPLE_ICON) }),
         )
         .route("/apple-touch-icon.png", get(|| async { image(APPLE_ICON) }))
-        .route("/fonts/Inter-400.woff2", get(|| async { font(INTER_400) }))
-        .route("/fonts/Inter-600.woff2", get(|| async { font(INTER_600) }))
-        .route("/fonts/Inter-800.woff2", get(|| async { font(INTER_800) }))
+        .route(
+            "/fonts/outfit-latin-400-normal.woff2",
+            get(|| async { font(OUTFIT_400) }),
+        )
+        .route(
+            "/fonts/outfit-latin-600-normal.woff2",
+            get(|| async { font(OUTFIT_600) }),
+        )
+        .route(
+            "/fonts/outfit-latin-700-normal.woff2",
+            get(|| async { font(OUTFIT_700) }),
+        )
         .route("/api/access", get(access_state))
         .route("/api/setup", post(setup))
         .route("/api/login", post(login))

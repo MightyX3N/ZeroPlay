@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#17181c">
 <title>ZeroPlay</title>
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -16,106 +16,274 @@
 </head>
 <body>
 
-<main id="home" class="screen">
-  <!-- The focused game's picture fills the screen, shaded for reading (as Korie's Home). -->
+<!-- Home: who is here, the console, the last games, and the ways onward. -->
+<main id="home" class="screen hidden">
   <div id="hero-art" class="backdrop"></div>
   <div class="backdrop-shade"></div>
 
-  <!-- The island, top right: players, settings, time and who is logged in. -->
-  <header class="island">
-    <div id="players" class="players"></div>
-    <button id="btn-profiles" class="island-btn hidden" aria-label="Profiles and settings" title="Profiles and settings">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-      <span id="requests-badge" class="badge-dot hidden"></span>
-    </button>
-    <button id="btn-controls" class="island-btn" aria-label="Controls" title="Controls">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10a5 5 0 0 1 4.6 7l-1 2.4a2.5 2.5 0 0 1-4.2.6L14.7 15H9.3l-1.7 2a2.5 2.5 0 0 1-4.2-.6l-1-2.4A5 5 0 0 1 7 7z"/><path d="M7 10v4M5 12h4"/><circle cx="16" cy="11" r=".6"/><circle cx="18" cy="13" r=".6"/></svg>
-    </button>
-    <button id="btn-remote" class="island-btn" aria-label="Remote access (playit.gg)" title="Remote access (playit.gg)">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
-    </button>
-    <button id="btn-refresh" class="island-btn" aria-label="Refresh" title="Refresh consoles and games">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
-    </button>
-    <span id="clock" class="clock">--:--</span>
-    <button id="btn-logout" class="avatar-btn" title="Log out">
-      <span id="me-initial" class="avatar">?</span>
-      <span id="me-name" class="visually-hidden">—</span>
-    </button>
-  </header>
+  <div id="home-main" class="page">
+    <header class="topbar">
+      <div id="avatars" class="avatars"></div>
+      <span id="me-initial" class="visually-hidden">?</span><span id="me-name" class="visually-hidden">—</span>
+      <div id="players" class="visually-hidden"></div>
+      <div class="status">
+        <button id="btn-console" class="status-item" aria-label="Console"><span id="power-dot" class="dot"></span><span id="console-name">Connecting…</span><span id="console-info" class="visually-hidden"></span></button>
+        <span id="server-name" class="status-item">Server: This device</span>
+        <span id="clock" class="clock">--:--</span>
+        <button id="btn-power" class="disc white" aria-label="Power"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button>
+      </div>
+    </header>
 
-  <!-- What has the focus: a game (or the console), big, with Play. -->
-  <section class="hero">
-    <div class="hero-source">
-      <span id="power-dot" class="dot"></span>
-      <span id="console-name">ZeroPlay</span>
-      <span class="sep">·</span>
-      <span id="console-info">Connecting…</span>
+    <div class="jump-head">
+      <div class="title-line"><h1 id="games-title">Jump back in</h1><span id="games-count" class="muted"></span></div>
+      <button id="btn-search" class="disc dark small" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
     </div>
-    <span id="hero-label" class="eyebrow">Your console</span>
-    <h1 id="hero-title">—</h1>
-    <p id="hero-meta"></p>
-    <div class="hero-actions">
-      <button id="btn-play" class="pill primary">
-        <svg viewBox="0 0 24 24" aria-hidden="true" class="fill"><path d="M7 4l13 8-13 8z"/></svg>
-        <span id="btn-play-label">Play</span>
-      </button>
-      <button id="btn-wake" class="pill glass">Wake</button>
-      <button id="btn-stop" class="pill glass hidden">End stream</button>
+    <div id="phone-tabs" class="segmented phone-only">
+      <button data-tab="recent" class="active">Recent</button><button data-tab="installed">Installed</button><button data-tab="missing">Not installed</button>
+    </div>
+    <div id="game-tiles" class="card-row" data-row></div>
+    <p id="games-note" class="note hidden"></p>
+    <div id="no-games" class="empty hidden">
+      <h2 id="empty-title">No games to show</h2>
+      <p id="empty-text" class="muted"></p>
+      <div class="row left"><button id="btn-wake" class="pill">Wake the console</button></div>
+    </div>
+
+    <nav class="shortcuts" aria-label="Go to" data-row>
+      <button id="btn-library" class="shortcut primary" aria-label="All games"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="label"><span class="wide-only">All games</span><span class="phone-only">Games</span></span></button>
+      <button id="btn-players" class="shortcut" aria-label="Players"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17.5" cy="9" r="2.5"/><path d="M18 14.5a5 5 0 0 1 3.5 5"/></svg></span><span class="label">Players</span></button>
+      <button id="btn-controls" class="shortcut" aria-label="Controls"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10a5 5 0 0 1 4.6 7l-1 2.4a2.5 2.5 0 0 1-4.2.6L14.7 15H9.3l-1.7 2a2.5 2.5 0 0 1-4.2-.6l-1-2.4A5 5 0 0 1 7 7z"/><path d="M7 10v3M5.5 11.5h3"/></svg></span><span class="label">Controls</span></button>
+      <button id="btn-recordings" class="shortcut wide-only" aria-label="Recordings"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2.5"/><path d="M16 10.5l5-3v9l-5-3z"/></svg></span><span class="label">Recordings</span></button>
+      <button id="btn-profiles" class="shortcut" aria-label="Settings"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/></svg><span id="requests-badge" class="badge-dot hidden"></span></span><span class="label">Settings</span></button>
+    </nav>
+
+    <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span><span id="hint-a">Play</span></span></button><button class="hint" type="button" data-hint="close-game"><b class="glyph">X</b><span>Close game</span></button><button class="hint" type="button" data-hint="players"><b class="glyph">Y</b><span>Change player</span></button><button class="hint" type="button" data-hint="options"><b class="glyph">≡</b><span>Options</span></button></footer>
+  </div>
+
+  <!-- Library: every game, one entry per addon on the side. -->
+  <section id="library" class="layer page hidden" aria-label="Library">
+    <header class="layer-head">
+      <div class="title-line"><h1>Library</h1><span id="lib-count" class="muted"></span></div>
+      <div class="tools">
+        <button id="lib-show" class="tool">Show: everything</button>
+        <button id="lib-sort" class="tool">Sort: last played</button>
+        <button id="lib-search" class="disc dark small" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
+      </div>
+    </header>
+    <div class="split lib">
+      <nav class="sources" aria-label="Addons">
+        <div id="lib-sources" class="source-list"></div>
+        <div class="source-note">One entry per addon. The list scrolls when there are many.</div>
+        <button id="lib-more" class="source-more">Get more addons</button>
+      </nav>
+      <div class="pane">
+        <div id="game-grid" class="grid"></div>
+        <p id="lib-empty" class="muted hidden"></p>
+      </div>
+    </div>
+    <div class="foot">
+      <div class="foot-note">Locked: its subscription has ended, so the Xbox would refuse to start it.</div>
+      <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>Play</span></button><button class="hint" type="button" data-hint="install"><b class="glyph">X</b><span>Install on the Xbox</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button><button class="hint" type="button" data-hint=""><b class="glyph wide">LB RB</b><span>Switch console</span></button></footer>
     </div>
   </section>
 
-  <!-- The dock: the console's games on glass, the first row. -->
-  <section id="games-shelf" class="dock hidden">
-    <span id="games-title" class="visually-hidden">Games</span>
-    <span id="games-count" class="visually-hidden"></span>
-    <div id="game-tiles" class="dock-row"></div>
-    <p id="games-note" class="dock-note hidden"></p>
-  </section>
+  <!-- Settings: sections on the side, one shown at a time. -->
+  <section id="profiles" class="layer page hidden" aria-label="Settings">
+    <header class="layer-head">
+      <h1>Settings</h1>
+      <span id="settings-who" class="muted"></span>
+    </header>
+    <div class="split settings">
+      <nav id="settings-nav" class="side" aria-label="Sections">
+        <button class="side-item admin-only" data-section="people">Profiles and access<span id="people-badge" class="count hidden"></span></button>
+        <button class="side-item admin-only" data-section="turns">Play time and turns</button>
+        <button class="side-item" data-section="consoles">Consoles</button>
+        <button class="side-item" data-section="addons">Addons</button>
+        <button class="side-item" data-section="servers">Servers</button>
+        <button class="side-item" data-section="look">Look and themes</button>
+        <button class="side-item" data-section="about">About ZeroPlay</button>
+      </nav>
+      <div class="pane">
 
-  <!-- Every other game, in the dock's columns, with names under the cards. -->
-  <section id="games-more" class="shelf hidden">
-    <div class="shelf-head grid-width"><span class="shelf-title">All Games</span></div>
-    <div id="game-grid" class="tile-grid grid-width"></div>
-  </section>
+        <section data-pane="people" class="rows hidden">
+          <div class="group-label">Profiles and access</div>
+          <label class="line toggle"><span>Allow access requests<small>The login page gets a "Request access" button. You approve each request here.</small></span><input id="allow-requests" type="checkbox"></label>
+          <div id="requests-box" class="rows hidden">
+            <div class="group-label">Waiting for approval</div>
+            <div id="requests" class="rows"></div>
+          </div>
+          <div class="group-label">Profiles</div>
+          <div id="profile-list" class="rows"></div>
+          <div class="group-label">Add a profile</div>
+          <form id="add-profile" class="add-row">
+            <input id="add-name" placeholder="Name" maxlength="24" required aria-label="Name">
+            <input id="add-password" type="password" placeholder="Password (8+ characters)" minlength="8" required aria-label="Password" autocomplete="new-password">
+            <label class="check"><input id="add-admin" type="checkbox"> Admin</label>
+            <button class="pill accent" type="submit">Add</button>
+          </form>
+        </section>
 
-  <section class="shelf">
-    <div class="shelf-head grid-width">
-      <span class="shelf-title">Consoles</span>
-      <span id="shelf-count" class="shelf-count"></span>
+        <section data-pane="turns" class="rows hidden">
+          <div class="group-label">Play time and turns</div>
+          <label class="line toggle"><span>Players take turns<small>Players who opt in take turns in control. They get warnings and a 10 second countdown before switching, and can ask you for more time.</small></span><input id="timed-play" type="checkbox"></label>
+          <label class="line"><span>Turn length</span>
+            <select id="turn-minutes">
+              <option value="10">10 minutes</option><option value="15">15 minutes</option><option value="20">20 minutes</option>
+              <option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option><option value="90">90 minutes</option>
+            </select>
+          </label>
+        </section>
+
+        <section data-pane="consoles" class="rows hidden">
+          <div id="consoles-overview" class="rows">
+            <div class="group-label">Consoles</div>
+            <div id="console-list" class="rows"></div>
+            <button id="btn-add-console" class="dashed">Add a console</button>
+            <p class="pane-note">Choose a console for its picture and sound source, capture card and Xbox Home. The list scrolls when there are many.</p>
+          </div>
+          <div id="console-detail" class="rows hidden">
+            <div class="crumb"><button id="console-back" class="crumb-back">Consoles ›</button><h2 id="console-title"></h2></div>
+            <div id="console-rows" class="rows"></div>
+            <div id="cap-help" class="muted small hidden">
+              <p>ZeroPlay's container needs access to capture cards. Plug in a capture card that works like a webcam, and add these lines under <code>zeroplay:</code> in its compose file (they are in the repo's compose file), then recreate the container:</p>
+              <pre class="code">    volumes:
+      - /dev:/dev
+    device_cgroup_rules:
+      - 'c 81:* rmw'
+      - 'c 116:* rmw'
+      - 'c 226:* rmw'</pre>
+              <p>Also turn off HDCP on the Xbox (Settings → General → TV &amp; display options → Video fidelity), or the card only gets a black picture.</p>
+            </div>
+            <p id="cap-note" class="pane-note"></p>
+          </div>
+        </section>
+
+        <section data-pane="servers" class="rows hidden">
+          <div class="group-label">Servers</div>
+          <div id="server-list" class="rows"></div>
+          <button id="btn-add-server" class="dashed">Add a server: found on this network, or by address</button>
+          <p class="pane-note">The app connects to its own built-in server by itself. Open it and others can add it as a server, at home or from outside. Add your Docker server or any open server here and switch between them.</p>
+          <!-- playit.gg: linking, the address, unlinking. Shown when "open to outside" is chosen. -->
+          <div id="remote" class="rows hidden">
+            <div class="group-label">Outside the home with playit.gg</div>
+            <div id="remote-off"><button id="btn-playit-connect" class="pill accent">Link playit.gg</button></div>
+            <div id="remote-claiming" class="hidden">
+              <p id="remote-reason" class="hidden"></p>
+              <p>Open this link, sign in to playit.gg if asked, and approve ZeroPlay:</p>
+              <a id="remote-link" class="link-box" href="#" target="_blank" rel="noopener"></a>
+              <p class="muted small">This continues by itself once it is approved.</p>
+            </div>
+            <div id="remote-running" class="hidden">
+              <p><b>playit.gg is linked and running.</b></p>
+              <div id="remote-address-box" class="hidden">
+                <p>Open ZeroPlay from anywhere at:</p>
+                <a id="remote-address" class="link-box" href="#" target="_blank" rel="noopener"></a>
+                <p id="remote-secure-tip" class="muted small hidden">Use this address for the app on the iPhone home screen.</p>
+                <p id="remote-plain" class="muted small hidden"></p>
+              </div>
+              <p id="remote-waiting" class="muted small">Creating the tunnels…</p>
+              <p id="remote-note" class="muted small hidden"></p>
+            </div>
+            <p id="remote-away" class="muted small hidden">This can only be changed by an admin on the home network.</p>
+            <p id="remote-error" class="error hidden"></p>
+            <div class="row left"><button id="btn-playit-disconnect" class="pill hidden">Unlink</button></div>
+          </div>
+        </section>
+
+        <section data-pane="about" class="rows hidden">
+          <div class="group-label">About ZeroPlay</div>
+          <div class="line"><span>Version</span><span id="about-version" class="value">ZeroPlay</span></div>
+          <button id="btn-ms-signout" class="line admin-only" type="button"><span>Microsoft account</span><span class="value">Signed in · sign out</span></button>
+          <a class="line" href="https://github.com/MightyX3N/ZeroPlay" target="_blank" rel="noopener"><span>Source and licences</span><span class="value">github.com/MightyX3N/ZeroPlay</span></a>
+          <p class="pane-note">Play your consoles from any device, with any controller or with mouse and keyboard. ZeroPlay is not made or endorsed by Microsoft. MIT licence. The Xbox connection is a port of work by UnknownSKL (Greenlight, xbox-xcloud-player). Font: Outfit, SIL Open Font License.</p>
+        </section>
+
+      </div>
     </div>
-    <div id="tiles" class="tile-grid grid-width"></div>
+    <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>OK</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button><button class="hint" type="button" data-hint="prev-section"><b class="glyph">LB</b><span>Previous section</span></button><button class="hint" type="button" data-hint="next-section"><b class="glyph">RB</b><span>Next section</span></button></footer>
   </section>
-  <div id="tile-probe" class="tile-probe" aria-hidden="true"></div>
 
-  <footer class="hints">
-    <span><b class="glyph a">A</b>Play</span>
-    <span><b class="glyph">◀ ▶ ▲ ▼</b>Move</span>
-    <span><b class="glyph">F1</b>/ hold View + Menu in game: menu</span>
-  </footer>
+  <!-- Addons: each console or service is one. -->
+  <section id="addons" class="layer page hidden" aria-label="Addons">
+    <header class="layer-head">
+      <div class="title-line"><h1>Addons</h1><span class="muted">Each console or service is an addon. Its games get a tab in the Library.</span></div>
+      <button id="addon-link" class="tool">Add from a link</button>
+    </header>
+    <div id="addon-list" class="addon-grid"></div>
+    <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>Open</span></button><button class="hint" type="button" data-hint="remove-addon"><b class="glyph">X</b><span>Remove</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button></footer>
+  </section>
+
+  <!-- Look and themes. -->
+  <section id="themes" class="layer page hidden" aria-label="Look and themes">
+    <header class="layer-head">
+      <h1>Look and themes</h1>
+      <span id="theme-saved" class="muted">Saved on this device</span>
+    </header>
+    <div class="theme-cols">
+      <div class="theme-main">
+        <div class="group-label">Background</div>
+        <div id="theme-bgs" class="bg-row">
+          <button class="bg-choice" data-bg="dark" style="background:#17181c;color:#fff">Dark</button>
+          <button class="bg-choice" data-bg="light" style="background:#f1f2f5;color:#17181c">Light</button>
+          <button class="bg-choice" data-bg="black" style="background:#000;color:#fff">Black</button>
+          <button class="bg-choice" data-bg="midnight" style="background:#1b2440;color:#fff">Midnight</button>
+        </div>
+        <div class="group-label gap">Accent colour</div>
+        <div id="theme-accents" class="swatch-row">
+          <button class="swatch" data-accent="#3DF5A7"><span style="background:#3DF5A7"></span>Mint</button>
+          <button class="swatch" data-accent="#E5FF00"><span style="background:#E5FF00"></span>Lime</button>
+          <button class="swatch" data-accent="#FFC53D"><span style="background:#FFC53D"></span>Amber</button>
+          <button class="swatch" data-accent="#FF7A59"><span style="background:#FF7A59"></span>Coral</button>
+          <button class="swatch" data-accent="#FF5C8A"><span style="background:#FF5C8A"></span>Pink</button>
+          <button class="swatch" data-accent="#B58CFF"><span style="background:#B58CFF"></span>Violet</button>
+          <button class="swatch" data-accent="#5B8CFF"><span style="background:#5B8CFF"></span>Blue</button>
+          <button class="swatch" data-accent="#39D5FF"><span style="background:#39D5FF"></span>Cyan</button>
+        </div>
+        <div class="group-label gap">More</div>
+        <div class="more-grid">
+          <label class="line own"><span>Own accent colour</span><span class="value">Pick</span><input id="theme-custom" type="color" value="#3DF5A7" aria-label="Your own accent colour"></label>
+          <button id="theme-follow" class="line"><span>Follow the device</span><span class="value">Off</span></button>
+          <button id="theme-art" class="line"><span>Game art behind Home</span><span class="value">On</span></button>
+          <button id="theme-size" class="line"><span>Size of everything</span><span class="value">◀ Normal ▶</span></button>
+        </div>
+      </div>
+      <div class="theme-preview">
+        <div class="group-label">Preview</div>
+        <div class="preview-box">
+          <div class="preview-cards">
+            <div class="preview-card on"><div style="background:#5a3f86"></div><span>It Takes Two</span></div>
+            <div class="preview-card"><div style="background:#3f6b3a"></div><span>Minecraft</span></div>
+          </div>
+          <div class="preview-pill accent">Resume</div>
+          <div class="preview-pill">Players and turns</div>
+        </div>
+      </div>
+    </div>
+    <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>Choose</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button></footer>
+  </section>
+
+  <!-- Who is playing. -->
+  <section id="who" class="layer page hidden" aria-label="Who is playing">
+    <div class="who-head"><h1>Who is playing?</h1><p class="muted">Each player gets a controller slot on the Xbox. Passwords are only asked away from home.</p></div>
+    <div id="who-list" class="who-list"></div>
+    <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>Choose</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button><button class="hint" type="button" data-hint="add-profile"><b class="glyph">Y</b><span>Add a profile</span></button></footer>
+  </section>
 </main>
 
-<aside id="controls" class="menu controls hidden" aria-label="Controls">
-  <div class="now">
-    <span class="eyebrow">Controls</span>
-    <strong>Players, buttons and gyro</strong>
-    <span class="muted small">Saved on this device.</span>
-  </div>
+<!-- Controls: per controller. Also opened from the in-game menu. -->
+<aside id="controls" class="layer page controls over hidden" aria-label="Controls">
+  <header class="layer-head">
+    <h1>Controls</h1>
+    <div id="controls-pads" class="segmented"></div>
+  </header>
   <p id="capture" class="capture hidden"></p>
-  <button id="c-players" class="menu-item">Controllers here: all play as one player</button>
-  <p class="muted small">One player: every controller, the keyboard and the mouse here control the same player, so you can switch between them. Each its own player: for local co-op, every controller gets its own player on the Xbox.</p>
-  <span class="eyebrow controls-head">Buttons (per controller)</span>
-  <div id="controls-pads"></div>
-  <div id="controls-binds"></div>
-  <span class="eyebrow controls-head">Gyro (this device's motion sensor)</span>
-  <button id="g-on" class="menu-item">Gyro: off</button>
-  <button id="g-stick" class="menu-item">Gyro moves: right stick</button>
-  <button id="g-sens" class="menu-item" data-adjust="gyro">Gyro sensitivity: 1 ◀ ▶</button>
-  <button id="g-invx" class="menu-item">Invert left/right: off</button>
-  <button id="g-invy" class="menu-item">Invert up/down: off</button>
-  <button id="g-hold" class="menu-item">Gyro only while LT is held: off</button>
-  <p id="g-note" class="muted small hidden"></p>
-  <button id="c-close" class="menu-item">Done</button>
+  <div class="control-cols">
+    <div class="control-col"><div class="group-label">Buttons</div><div id="controls-binds" class="rows tight"></div></div>
+    <div class="control-col"><div class="group-label">Sticks and triggers</div><div id="controls-sticks" class="rows tight"></div></div>
+    <div class="control-col"><div class="group-label">Gyro aiming</div><div id="controls-gyro" class="rows tight"></div><p id="g-note" class="muted small hidden"></p>
+      <div class="group-label gap">Applies to</div><div id="controls-scope" class="rows tight"></div></div>
+  </div>
+  <footer class="hints"><button class="hint" type="button" data-hint="ok"><b class="glyph">A</b><span>Change</span></button><button class="hint" type="button" data-hint="back"><b class="glyph">B</b><span>Back</span></button><button class="hint" type="button" data-hint="reset-binds"><b class="glyph">X</b><span>Reset to default</span></button><button class="hint" type="button" data-hint="prev-pad"><b class="glyph">LB</b><span>Previous controller</span></button><button class="hint" type="button" data-hint="next-pad"><b class="glyph">RB</b><span>Next controller</span></button></footer>
 </aside>
 
 <section id="login" class="screen center hidden">
@@ -128,7 +296,7 @@
     <label class="field">Password
       <input id="login-password" type="password" autocomplete="current-password" required>
     </label>
-    <button id="login-submit" class="btn primary" type="submit">Log in</button>
+    <button id="login-submit" class="pill accent big" type="submit">Log in</button>
     <button id="login-switch" class="link-btn hidden" type="button">Request access</button>
     <p id="login-error" class="error hidden"></p>
     <p id="login-done" class="hidden"></p>
@@ -137,8 +305,8 @@
 
 <section id="setup" class="screen center hidden">
   <form id="setup-form" class="panel">
-    <h1>Create the admin profile</h1>
-    <p class="muted">You manage ZeroPlay with this profile: other profiles, access requests and remote access.</p>
+    <h1>Create your profile</h1>
+    <p class="muted">The first profile manages ZeroPlay: other profiles, access requests and remote access.</p>
     <label class="field">Name
       <input id="setup-name" autocomplete="username" maxlength="24" required>
     </label>
@@ -148,81 +316,9 @@
     <label class="field">Same password again
       <input id="setup-again" type="password" autocomplete="new-password" minlength="8" required>
     </label>
-    <button class="btn primary" type="submit">Create profile</button>
+    <button class="pill accent big" type="submit">Create profile</button>
     <p id="setup-error" class="error hidden"></p>
   </form>
-</section>
-
-<section id="profiles" class="screen overlay hidden">
-  <div class="sheet">
-    <div class="sheet-head">
-      <h1>Profiles</h1>
-      <button id="btn-profiles-close" class="btn secondary">Close</button>
-    </div>
-
-    <label class="toggle-row">
-      <span><b>Allow access requests</b><br><span class="muted small">The login page gets a "Request access" button. You approve each request here.</span></span>
-      <input id="allow-requests" type="checkbox">
-    </label>
-
-    <div id="requests-box" class="hidden">
-      <h2>Waiting for approval</h2>
-      <div id="requests" class="list"></div>
-    </div>
-
-    <h2>Timed play</h2>
-    <label class="toggle-row">
-      <span><b>Players take turns</b><br><span class="muted small">Players who opt in take turns in control. They get warnings and a 10 second countdown before switching, and can ask you for more time.</span></span>
-      <input id="timed-play" type="checkbox">
-    </label>
-    <label class="field">Turn length
-      <select id="turn-minutes">
-        <option value="10">10 minutes</option><option value="15">15 minutes</option><option value="20">20 minutes</option>
-        <option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option><option value="90">90 minutes</option>
-      </select>
-    </label>
-
-    <h2>Picture source</h2>
-    <p class="muted small">A capture card between the Xbox and the TV gives a cleaner picture than remote play. Remote play stays connected for the controllers.</p>
-    <label class="field">Picture
-      <select id="cap-device"></select>
-    </label>
-    <label class="field">Sound
-      <select id="cap-audio"></select>
-    </label>
-    <label class="field">Frame rate
-      <select id="cap-sharp">
-        <option value="">60 fps – smoother</option>
-        <option value="1">30 fps – sharper (up to 4K)</option>
-      </select>
-    </label>
-    <p id="cap-note" class="muted small"></p>
-    <div id="cap-help" class="muted small hidden">
-      <p>ZeroPlay's container needs access to capture cards. Plug in a capture card that works like a webcam, and add these lines under <code>zeroplay:</code> in its compose file (they are in the repo's compose file), then recreate the container:</p>
-      <pre class="code">    volumes:
-      - /dev:/dev
-    device_cgroup_rules:
-      - 'c 81:* rmw'
-      - 'c 116:* rmw'
-      - 'c 226:* rmw'</pre>
-      <p>Also turn off HDCP on the Xbox (Settings → General → TV &amp; display options → Video fidelity), or the card only gets a black picture.</p>
-    </div>
-
-    <h2>Profiles</h2>
-    <div id="profile-list" class="list"></div>
-
-    <h2>Add a profile</h2>
-    <form id="add-profile" class="add-row">
-      <input id="add-name" placeholder="Name" maxlength="24" required aria-label="Name">
-      <input id="add-password" type="password" placeholder="Password (8+ characters)" minlength="8" required aria-label="Password" autocomplete="new-password">
-      <label class="check"><input id="add-admin" type="checkbox"> Admin</label>
-      <button class="btn primary" type="submit">Add</button>
-    </form>
-
-    <h2>Microsoft account</h2>
-    <p class="muted small">The Xbox sign-in this server uses for everyone.</p>
-    <div><button id="btn-ms-signout" class="btn secondary small" type="button">Sign this server out of Microsoft</button></div>
-  </div>
 </section>
 
 <section id="notsetup" class="screen center hidden">
@@ -235,9 +331,9 @@
 <section id="signin" class="screen center hidden">
   <div class="panel">
     <h1>Sign in to Xbox</h1>
-    <p class="muted">ZeroPlay needs your Microsoft account once. The sign-in is kept on this server.</p>
+    <p class="muted">ZeroPlay needs your Microsoft account once. The sign-in is kept on this ZeroPlay.</p>
     <div id="signin-start">
-      <button id="btn-login" class="btn primary">Get a sign-in code</button>
+      <button id="btn-login" class="pill accent big">Get a sign-in code</button>
     </div>
     <div id="signin-code" class="hidden">
       <p>Open <a id="signin-link" href="https://microsoft.com/link" target="_blank" rel="noopener">microsoft.com/link</a> on any device and enter:</p>
@@ -248,88 +344,76 @@
   </div>
 </section>
 
-<section id="remote" class="screen center overlay hidden">
-  <div class="panel">
-    <h1>Remote access</h1>
-    <p class="muted">playit.gg makes this page reachable from outside your home.</p>
-    <div id="remote-off">
-      <button id="btn-playit-connect" class="btn primary">Link playit.gg</button>
-    </div>
-    <div id="remote-claiming" class="hidden">
-      <p id="remote-reason" class="hidden"></p>
-      <p>Open this link, sign in to playit.gg if asked, and approve ZeroPlay:</p>
-      <a id="remote-link" class="link-box" href="#" target="_blank" rel="noopener"></a>
-      <p class="muted small">This continues by itself once it is approved.</p>
-    </div>
-    <div id="remote-running" class="hidden">
-      <p><b>playit.gg is linked and running.</b></p>
-      <div id="remote-address-box" class="hidden">
-        <p>Open ZeroPlay from anywhere at:</p>
-        <a id="remote-address" class="link-box" href="#" target="_blank" rel="noopener"></a>
-        <p id="remote-secure-tip" class="muted small hidden">Use this address for the app on the iPhone home screen.</p>
-        <p id="remote-plain" class="muted small hidden"></p>
-      </div>
-      <p id="remote-waiting" class="muted small">Creating the tunnels…</p>
-      <p id="remote-note" class="muted small hidden"></p>
-    </div>
-    <p id="remote-away" class="muted small hidden">Remote access can only be changed by an admin on your home network.</p>
-    <p id="remote-error" class="error hidden"></p>
-    <div class="row">
-      <button id="btn-playit-disconnect" class="btn secondary hidden">Unlink</button>
-      <button id="btn-remote-close" class="btn secondary">Close</button>
+<!-- Starting a game: the cover, the steps, and a way out. -->
+<section id="waking" class="screen page hidden">
+  <div class="starting">
+    <div id="waking-art" class="start-cover"></div>
+    <div class="start-text">
+      <div class="eyebrow">Starting</div>
+      <h1 id="waking-title">Xbox</h1>
+      <p id="waking-step" class="start-sub"></p>
+      <ol id="waking-steps" class="steps"></ol>
+      <div class="bar"><div id="waking-bar"></div></div>
+      <p class="start-tip">Not waking? On the Xbox, set Power mode to Sleep.</p>
     </div>
   </div>
+  <footer class="hints"><button id="btn-cancel" class="hint" type="button"><b class="glyph">B</b><span>Cancel</span></button></footer>
 </section>
 
-<section id="waking" class="screen center hidden">
-  <div class="panel narrow">
-    <div class="spinner" aria-hidden="true"></div>
-    <h1 id="waking-title">Starting stream</h1>
-    <p id="waking-step" class="muted"></p>
-    <ol id="waking-steps" class="steps"></ol>
-    <button id="btn-cancel" class="btn secondary">Cancel</button>
-    <p class="muted small">Not waking? On the Xbox set Power mode to Sleep:<br>Settings › General › Power options</p>
-  </div>
-</section>
-
-<section id="stream" class="screen hidden">
+<section id="stream" class="screen over hidden">
   <video id="video" autoplay playsinline poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
-      <canvas id="feed-canvas" aria-hidden="true"></canvas>
-  <div id="tap-to-play" class="tap hidden"><button id="btn-unmute" class="btn primary">Tap to start sound</button></div>
+  <canvas id="feed-canvas" aria-hidden="true"></canvas>
+  <div id="tap-to-play" class="tap hidden"><button id="btn-unmute" class="pill accent big">Tap to start sound</button></div>
   <div id="stats" class="stats hidden"></div>
   <div id="chips" class="chips">
-    <span id="rec-chip" class="chip rec hidden">● REC <span id="rec-time">0:00</span></span>
-    <span id="turn-chip" class="chip hidden"></span>
+    <span id="rec-chip" class="chip-note rec hidden">● REC <span id="rec-time">0:00</span></span>
+    <span id="turn-chip" class="chip-note hidden"></span>
   </div>
   <div id="reconnecting" class="reconnect hidden"><div class="spinner" aria-hidden="true"></div><p id="reconnect-text">Reconnecting…</p></div>
   <div id="countdown" class="countdown hidden"><p id="countdown-text"></p><strong id="countdown-number"></strong></div>
   <div id="mouse-hint" class="mouse-hint hidden">Click the picture to use the mouse · Esc lets it go</div>
-  <aside id="menu" class="menu hidden" aria-label="Stream menu">
-    <div class="now">
-      <span class="eyebrow">Now playing</span>
-      <strong id="menu-title">Xbox</strong>
-      <span id="menu-players" class="muted small"></span>
-      <span id="menu-turn" class="muted small hidden"></span>
+
+  <!-- The in-game menu: the Xbox button, F1, or holding View + Menu. -->
+  <aside id="menu" class="game-menu page hidden" aria-label="Game menu">
+    <div class="topbar">
+      <div id="menu-chips" class="chips-row"></div>
+      <div class="status"><span id="menu-stats" class="status-item"></span><span id="menu-clock" class="clock">--:--</span></div>
     </div>
-    <button id="m-resume" class="menu-item active">Resume</button>
-    <button id="m-turns" class="menu-item hidden">Take turns: off</button>
-    <button id="m-more-time" class="menu-item hidden">Ask for 15 more minutes</button>
-    <button id="m-quality" class="menu-item">Quality: Max ▾</button>
-    <button class="menu-item sub hidden" data-quality="max">Max (1080p)</button>
-    <button class="menu-item sub hidden" data-quality="high">High (1080p)</button>
-    <button class="menu-item sub hidden" data-quality="medium">Medium (720p)</button>
-    <button class="menu-item sub hidden" data-quality="low">Low (720p)</button>
-    <button id="m-volume" class="menu-item" data-adjust="volume">Volume: 100%</button>
-    <button id="m-record" class="menu-item">Start recording</button>
-    <button id="m-sens" class="menu-item">Mouse sensitivity: 1</button>
-    <button id="m-controls" class="menu-item">Controls: players, buttons and gyro…</button>
-    <button id="m-fullscreen" class="menu-item">Full screen</button>
-    <button id="m-stats" class="menu-item">Show stats</button>
-    <button id="m-home" class="menu-item">Back to home</button>
-    <button id="m-end" class="menu-item danger">End stream for everyone</button>
-    <p class="muted small">F1, or hold View + Menu, opens this menu</p>
+    <div class="game-menu-body">
+      <div class="now">
+        <div class="eyebrow">Now playing</div>
+        <div id="menu-title" class="now-title">Xbox</div>
+        <div id="menu-players" class="now-sub"></div>
+        <div id="menu-turn" class="now-sub hidden"></div>
+      </div>
+      <div class="menu-list">
+        <button id="m-resume" class="menu-item active"><span>Resume</span><span class="value key">A</span></button>
+        <button id="m-players" class="menu-item"><span>Players and turns</span><span class="value"></span></button>
+        <button id="m-volume" class="menu-item" data-adjust="volume"><span>Volume</span><span class="value"></span></button>
+        <button id="m-quality" class="menu-item" data-adjust="quality"><span>Picture quality</span><span class="value"></span></button>
+        <button id="m-controls" class="menu-item"><span>Controls</span><span class="value"></span></button>
+        <button id="m-record" class="menu-item"><span>Record</span><span class="value"></span></button>
+        <button id="m-home" class="menu-item"><span>Leave to ZeroPlay Home</span><span class="value">Game keeps running</span></button>
+        <button id="m-end" class="menu-item danger"><span>Close the game</span><span class="value">Asks first</span></button>
+      </div>
+    </div>
+    <footer class="hints">
+      <button class="hint" type="button" data-hint="menu-back"><b class="glyph">B</b><span>Back to the game</span></button>
+      <button class="hint" type="button" data-hint="menu-ok"><b class="glyph">A</b><span>OK</span></button>
+      <span class="hint text">Xbox button, F1 or a three-finger tap opens this menu</span>
+    </footer>
   </aside>
 </section>
+
+<!-- A question or a short list of choices, usable with a controller. -->
+<div id="dialog" class="dialog-wrap hidden">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+    <h2 id="dialog-title"></h2>
+    <p id="dialog-text" class="muted"></p>
+    <input id="dialog-input" class="dialog-input hidden" autocomplete="off">
+    <div id="dialog-buttons" class="dialog-list"></div>
+  </div>
+</div>
 
 <div id="pad-hint" class="pad-hint hidden" role="status">
   <span>Controller not showing up? Tap the screen once. If that does not help, turn the controller off and on while ZeroPlay is open.</span>

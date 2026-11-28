@@ -293,6 +293,8 @@ pub struct StoreArt {
     pub poster: Option<String>,
     /// Wide picture for a featured banner (hero art).
     pub hero: Option<String>,
+    /// Square cover (box art), for cards that are wider than a poster.
+    pub square: Option<String>,
 }
 
 /// Pictures from the Microsoft Store, by Store id: wide hero art for every
@@ -357,8 +359,19 @@ fn parse_store_art(body: &serde_json::Value) -> Vec<(String, StoreArt)> {
             .or_else(|| of_purpose("TitledHeroArt"))
             .or_else(|| of_purpose("BrandedKeyArt"))
             .map(https);
-        if poster.is_some() || hero.is_some() {
-            out.push((id.to_owned(), StoreArt { poster, hero }));
+        let square = of_purpose("BoxArt")
+            .or_else(|| of_purpose("FeaturePromotionalSquareArt"))
+            .or_else(|| of_purpose("Tile"))
+            .map(https);
+        if poster.is_some() || hero.is_some() || square.is_some() {
+            out.push((
+                id.to_owned(),
+                StoreArt {
+                    poster,
+                    hero,
+                    square,
+                },
+            ));
         }
     }
     out
@@ -450,6 +463,7 @@ mod tests {
                 StoreArt {
                     poster: Some("https://store-images.s-microsoft.com/box".to_owned()),
                     hero: Some("https://store-images.s-microsoft.com/hero".to_owned()),
+                    square: Some("https://store-images.s-microsoft.com/box".to_owned()),
                 }
             )]
         );

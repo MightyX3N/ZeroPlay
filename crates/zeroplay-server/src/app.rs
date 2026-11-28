@@ -118,6 +118,10 @@ pub struct Game {
     pub image: Option<String>,
     /// Wide picture for featured banners.
     pub hero: Option<String>,
+    /// Square cover, for cards wider than a poster.
+    pub square: Option<String>,
+    /// When it was last played on the console (as the console reports it).
+    pub last_played: Option<String>,
 }
 
 /// Whether a profile may launch this game (no profile = first setup at home).
@@ -1164,6 +1168,8 @@ impl App {
                     name: a.name.unwrap_or_else(|| "Game".to_owned()),
                     image: art.get(&a.title_id).cloned(),
                     hero: None,
+                    square: None,
+                    last_played: a.last_active_time.clone(),
                 })
                 .collect();
             // The Store has wide hero art for featured banners, and covers for
@@ -1177,6 +1183,7 @@ impl App {
                                 game.image = art.poster.clone();
                             }
                             game.hero = art.hero.clone();
+                            game.square = art.square.clone();
                         }
                     }
                 }
@@ -1243,7 +1250,11 @@ impl App {
         let console = console_id.to_owned();
         let console_id = console.clone();
         let game = game.to_owned();
+        let player = profile.map(|p| p.id.clone());
         tokio::spawn(async move {
+            if let Some(player) = player {
+                let _ = app.access.played(&player, &console_id, &game).await;
+            }
             let _ = app.wake(&console_id).await;
             let mut last_error = None;
             // A console just woken from standby needs a moment before it takes commands.
@@ -1344,6 +1355,8 @@ impl App {
                     "name": g.name,
                     "image": g.image,
                     "hero": g.hero,
+                    "square": g.square,
+                    "lastPlayed": g.last_played,
                     "console": console,
                 }));
             }
@@ -1806,7 +1819,7 @@ impl App {
                     .iter()
                     .filter(|g| may_play(viewer_profile.as_ref(), &g.id))
                     .map(
-                        |g| json!({ "id": g.id, "name": g.name, "image": g.image, "hero": g.hero }),
+                        |g| json!({ "id": g.id, "name": g.name, "image": g.image, "hero": g.hero, "square": g.square, "lastPlayed": g.last_played }),
                     )
                     .collect();
                 (console.clone(), Value::from(list))
@@ -1827,6 +1840,8 @@ impl App {
         });
         json!({
             "t": "status",
+            "version": env!("CARGO_PKG_VERSION"),
+            "thisDevice": !self.config.discoverable,
             "signedIn": inner.signed_in,
             "login": inner.login.as_ref().map(|(uri, code)| json!({ "uri": uri, "code": code })),
             "loginError": inner.login_error,
@@ -1842,6 +1857,8 @@ impl App {
                 "profile": inner.viewers.get(&id).and_then(|v| v.profile.as_ref()).map(Profile::public),
             },
             "setupDone": self.access.has_profiles(),
+            "people": self.access.people(),
+            "recent": viewer_profile.as_ref().map(|p| p.recent.iter().map(|r| json!({ "game": r.game, "console": r.console, "at": r.at })).collect::<Vec<_>>()),
             "games": games,
             // Every game on every console, for the admin's profile editor.
             "allGames": all_games,

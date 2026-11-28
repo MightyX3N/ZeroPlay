@@ -7,10 +7,12 @@ const show = (el, on) => el.classList.toggle("hidden", !on);
 const screens = ["home", "login", "setup", "notsetup", "signin", "waking", "stream"];
 function showScreen(name) {
   for (const s of screens) show($(s), s === name);
+  if (name !== "home" && typeof dialogResolve !== "undefined" && dialogResolve) closeDialog(null);
   // A text field on a screen that is now hidden must not keep the focus:
   // on iOS that takes the controller input away from the page.
   const active = document.activeElement;
   if (active && active !== document.body && active.closest && active.closest(".hidden")) active.blur();
+  if (name !== "stream" && name !== "home" && typeof ensureFocus === "function") setTimeout(ensureFocus, 0);
 }
 
 let toastTimer = 0;
@@ -125,10 +127,6 @@ $("setup-form").onsubmit = async (event) => {
   if (!error) $("setup-password").value = $("setup-again").value = "";
 };
 
-$("btn-logout").onclick = async () => {
-  await fetch("/api/logout", { method: "POST" }).catch(() => {});
-  if (ws) ws.close();
-};
 
 // ── Profiles (admins) ───────────────────────────────────────────────────────
 
@@ -143,52 +141,14 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// Picture source: the Xbox's remote play picture, or a capture card.
-let lastCapture = "";
-function renderCapture(s) {
-  const c = s && s.capture;
-  if (!c) return;
-  const key = JSON.stringify(c);
-  if (key === lastCapture) return;
-  lastCapture = key;
-  const option = (value, text) => el("option", { value, textContent: text });
-  $("cap-device").replaceChildren(
-    option("", "Xbox remote play"),
-    ...c.devices.map((d) => option(d.path, `Capture card: ${d.name} (${d.path})${d.reachable ? "" : " – not reachable yet"}`)));
-  if (c.device && !c.devices.find((d) => d.path === c.device)) $("cap-device").append(option(c.device, `${c.device} (not found now)`));
-  $("cap-device").value = c.device || "";
-  $("cap-audio").replaceChildren(
-    option("", "Xbox remote play sound"),
-    option("auto", "From the capture card (found automatically)"),
-    ...c.audio.map((a) => option(a.id, `Sound card: ${a.name}`)));
-  $("cap-audio").value = c.audioChoice || "";
-  $("cap-audio").disabled = !c.device;
-  $("cap-sharp").value = c.sharp ? "1" : "";
-  $("cap-sharp").disabled = !c.device;
-  const lines = [];
-  if (c.device && !c.active && !c.gpu) lines.push("No graphics chip visible to ZeroPlay, so the processor encodes (uses more of it).");
-  if (c.note) lines.push(c.note);
-  if (c.active && c.input) lines.push(`The card sends ${c.input}. Right now: ${c.fps ?? 0} frames a second.`);
-  $("cap-note").textContent = lines.join(" ");
-  show($("cap-help"), c.devices.length === 0 || c.devices.some((d) => !d.reachable));
-}
-
-const sendCapture = () => send({ t: "adminCapture", device: $("cap-device").value || null, audio: $("cap-device").value ? ($("cap-audio").value || null) : null, sharp: $("cap-sharp").value === "1" });
-$("cap-device").onchange = () => {
-  // Picking a card takes its sound too, unless chosen otherwise.
-  if ($("cap-device").value && !$("cap-audio").value) $("cap-audio").value = "auto";
-  sendCapture();
-};
-$("cap-audio").onchange = sendCapture;
-$("cap-sharp").onchange = sendCapture;
-
 function renderProfiles(s) {
   const admin = s && s.admin;
-  renderCapture(s);
-  show($("btn-profiles"), !!admin);
   const timeRequests = (admin && admin.timeRequests) || [];
-  show($("requests-badge"), !!(admin && (admin.requests.length || timeRequests.length)));
-  show($("profiles"), profilesOpen && !!admin);
+  const waitingCount = admin ? admin.requests.length + timeRequests.length : 0;
+  show($("requests-badge"), waitingCount > 0);
+  show($("people-badge"), waitingCount > 0);
+  $("people-badge").textContent = String(waitingCount);
+  $("people-badge").className = "count alert" + (waitingCount ? "" : " hidden");
   if (!admin) return;
   const key = JSON.stringify(admin) + "|" + editing;
   if (key === lastAdmin) return;
@@ -215,6 +175,7 @@ function renderProfiles(s) {
         el("button", { className: "btn danger small", textContent: "No", onclick: () => send({ t: "adminAnswerTime", id: r.id, approve: false }) })))));
 
   const me = s.you && s.you.profile && s.you.profile.id;
+  const listHadFocus = $("profile-list").contains(document.activeElement);
   $("profile-list").replaceChildren(...admin.profiles.map((p) => {
     const head = el("div", { className: "item-head" },
       el("span", { className: "name", textContent: p.name }),
@@ -225,6 +186,7 @@ function renderProfiles(s) {
     if (editing === p.id) item.append(profileEditor(p, p.id === me));
     return item;
   }));
+  if (listHadFocus) { const again = firstFocus($("profile-list")); if (again) again.focus({ preventScroll: true }); }
 }
 
 function profileEditor(p, isMe) {
@@ -252,7 +214,7 @@ function profileEditor(p, isMe) {
     editing = null;
   } });
   const remove = el("button", { className: "btn danger small", textContent: "Delete profile", onclick: () => {
-    if (window.confirm(`Delete the profile "${p.name}"? They are logged out everywhere.`)) send({ t: "adminDelete", id: p.id });
+    confirmAsk(`Delete the profile "${p.name}"?`, "They are logged out everywhere. This cannot be undone.", "Delete profile", true).then((yes) => { if (yes) send({ t: "adminDelete", id: p.id }); });
   } });
   return el("div", { className: "edit" },
     el("label", { className: "field" }, "Name", name),
@@ -265,8 +227,6 @@ function profileEditor(p, isMe) {
     el("div", { className: "item-actions full" }, save, isMe ? null : remove));
 }
 
-$("btn-profiles").onclick = () => { profilesOpen = true; lastAdmin = ""; renderProfiles(status); };
-$("btn-profiles-close").onclick = () => { profilesOpen = false; editing = null; renderProfiles(status); };
 $("allow-requests").onchange = (event) => send({ t: "adminAllowRequests", allow: event.target.checked });
 const sendTimedPlay = () => send({ t: "adminTimedPlay", enabled: $("timed-play").checked, minutes: Number($("turn-minutes").value) });
 $("timed-play").onchange = sendTimedPlay;
@@ -278,7 +238,7 @@ $("add-profile").onsubmit = (event) => {
   $("add-admin").checked = false;
 };
 $("btn-ms-signout").onclick = () => {
-  if (window.confirm("Sign this server out of your Microsoft account? Nobody can stream until it is signed in again.")) send({ t: "logout" });
+  confirmAsk("Sign out of Microsoft?", "Nobody can play through this ZeroPlay until it is signed in again.", "Sign out", true).then((yes) => { if (yes) send({ t: "logout" }); });
 };
 
 function connect() {
@@ -303,7 +263,7 @@ function connect() {
     else if (message.t === "notice") onNotice(message);
   };
   ws.onclose = () => {
-    $("console-info").textContent = "Lost the connection to the server, retrying…";
+    $("console-name").textContent = "Lost the connection to the server, retrying…";
     stopWatching();
     setTimeout(checkAccess, 2000);
   };
@@ -319,7 +279,6 @@ let remoteOpen = false;
 function renderRemote(s) {
   if (!s) return;
   const p = s.playit || { state: "off" };
-  show($("remote"), remoteOpen);
   // Only an admin at home (or whoever does the first setup) links or unlinks playit.
   const home = !!(s.you && s.you.home) && (!!s.admin || !s.setupDone);
   show($("remote-off"), home && (p.state === "off" || p.state === "failed"));
@@ -348,15 +307,12 @@ function renderRemote(s) {
     $("remote-link").href = p.url;
     $("remote-link").textContent = p.url.replace(/^https?:\/\//, "");
   }
-  $("btn-remote").classList.toggle("on", p.state === "running");
 }
 
-$("btn-remote").onclick = () => { remoteOpen = true; renderRemote(status); };
-$("btn-remote-close").onclick = () => { remoteOpen = false; renderRemote(status); };
 $("btn-playit-connect").onclick = () => send({ t: "playitConnect" });
 $("btn-playit-disconnect").onclick = () => {
   if (status && status.playit && status.playit.state === "claiming") return send({ t: "playitDisconnect" });
-  if (window.confirm("Unlink playit.gg? The page will no longer be reachable from outside your home.")) send({ t: "playitDisconnect" });
+  confirmAsk("Unlink playit.gg?", "ZeroPlay will no longer be reachable from outside your home.", "Unlink", true).then((yes) => { if (yes) send({ t: "playitDisconnect" }); });
 };
 
 function onStatus(s) {
@@ -365,7 +321,6 @@ function onStatus(s) {
   renderProfiles(s);
   $("me-name").textContent = (s.you && s.you.profile && s.you.profile.name) || "Setup";
   $("me-initial").textContent = ((s.you && s.you.profile && s.you.profile.name) || "?").trim().charAt(0).toUpperCase() || "?";
-  $("btn-logout").title = `${(s.you && s.you.profile && s.you.profile.name) || "Setup"} – log out`;
   const stream = s.stream;
   // Show a failure when it happens, not again on every page load.
   if (stream.state === "failed" && stream.error !== lastError && seenStatus) toast(stream.error);
@@ -422,8 +377,9 @@ function onStatus(s) {
     wantWatch = false;
   }
   // Nothing to draw while the page is not on screen (another tab, or minimised).
-  if (!document.hidden) renderHome(s);
   showScreen("home");
+  applyLayer();
+  if (!document.hidden) renderHome(s);
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -443,270 +399,707 @@ function renderSignin(s) {
 }
 
 const STEPS = ["Waking console", "Starting stream", "Authorizing", "Connecting"];
+const STEP_NAMES = ["Waking the Xbox", "Starting the stream", "Starting the game", "Connecting your controller"];
 function renderWaking(stream) {
-  $("waking-title").textContent = stream.consoleName;
-  $("waking-step").textContent = `${stream.step}…`;
+  const launched = lastLaunched && Date.now() - lastLaunched.at < 120000 ? lastLaunched.game : null;
+  $("waking-title").textContent = launched ? launched.name : stream.consoleName;
+  $("waking-step").textContent = `On ${stream.consoleName}`;
+  const art = launched && (launched.image || launched.square || launched.hero);
+  const cover = $("waking-art");
+  cover.classList.toggle("none", !art);
+  cover.style.backgroundImage = art ? `url("${art}")` : "";
+  cover.textContent = art ? "" : (launched ? launched.name : stream.consoleName);
+  if (!art) cover.style.setProperty("--hue", hueOf(launched ? launched.name : stream.consoleName || "Xbox"));
   const now = Math.max(0, STEPS.indexOf(stream.step));
   $("waking-steps").replaceChildren(...STEPS.map((step, i) => {
     const li = document.createElement("li");
-    li.textContent = step;
+    li.textContent = STEP_NAMES[i];
     li.className = i < now ? "done" : i === now ? "now" : "";
     return li;
   }));
+  $("waking-bar").style.width = `${Math.round(((now + 0.5) / STEPS.length) * 100)}%`;
 }
 
 function powerText(power) {
   if (power === "On") return "On";
   if (power === "ConnectedStandby") return "Asleep";
+  if (power === "Off") return "Off";
   return power || "Unknown";
 }
 
-function renderHome(s) {
-  const consoles = s.consoles || [];
-  if (!consoles.find((c) => c.id === selected)) {
-    const live = s.stream.state === "live" && s.stream.consoleId;
-    selected = live || (consoles.find((c) => c.remotePlay) || consoles[0] || {}).id || null;
-  }
-  const current = consoles.find((c) => c.id === selected);
-  const live = s.stream.state === "live";
-  const liveHere = live && s.stream.consoleId === selected;
+// ── Home ─────────────────────────────────────────────────────────────────────
+// Who is here and the console at the top, the last games as cover cards, and
+// the ways onward as round buttons.
 
-  $("console-name").textContent = current ? current.name : "No console";
-  $("console-info").textContent = live
-    ? `Streaming ${s.stream.consoleName} · ${s.players.length} playing`
-    : current ? `${powerText(current.power)} · ${current.type}` : (s.consoleError || "No consoles found on this account");
-  $("power-dot").className = "dot " + (current && current.power === "On" ? "on" : current && current.power === "ConnectedStandby" ? "standby" : "");
-
-  $("shelf-count").textContent = `${consoles.length}`;
-  $("tiles").replaceChildren(...consoles.map((c) => {
-    const tile = document.createElement("button");
-    tile.className = "tile console" + (c.power === "On" || c.power === "ConnectedStandby" ? "" : " off")
-      + (homeRow === "consoles" && c.id === selected ? " selected" : "");
-    tile.setAttribute("aria-label", c.name);
-    const caption = document.createElement("span");
-    caption.className = "caption";
-    const kind = document.createElement("small");
-    kind.textContent = s.stream.consoleId === c.id && live ? "Streaming" : powerText(c.power);
-    caption.append(c.name, kind);
-    const label = document.createElement("span");
-    label.className = "label";
-    label.textContent = c.type || "Xbox";
-    tile.append(caption, label);
-    tile.onclick = () => {
-      // First tap picks it (its games show in the dock); a tap on the picked one plays.
-      if (homeRow === "consoles" && selected === c.id) { play(); return; }
-      selected = c.id; homeRow = "consoles"; renderHome(status);
-    };
-    return tile;
-  }));
-  renderGames(s, current);
-  renderHero(s, current, live, liveHere);
-  // The dock keeps the page at the top (the game big above it); rows below scroll into view.
-  const inDock = document.querySelector("#game-tiles .tile.selected");
-  const chosen = document.querySelector("#game-grid .tile.selected, #tiles .tile.selected");
-  // Only when the controller or the arrow keys moved the focus: status updates (every
-  // second or so) and the mouse never scroll the page.
-  if (scrollToFocus) {
-    scrollToFocus = false;
-    if (inDock || homeRow === "island") $("home").scrollTo({ top: 0, behavior: "smooth" });
-    else if (chosen) chosen.scrollIntoView({ block: "center", behavior: "smooth" });
-  }
-
-  renderPlayers(s);
-}
-
-// ── Game library ─────────────────────────────────────────────────────────────
-// The games installed on the chosen console (only those this profile may
-// play). Picking one starts it on the Xbox and joins the stream.
-
-let scrollToFocus = false;
-function focusMoved() { scrollToFocus = true; renderHome(status); renderIslandFocus(); }
-
-// The island's buttons a controller can reach (Up from the top row of games):
-// Controls and Refresh.
-let islandIndex = 0;
-const islandButtons = () => ["btn-controls", "btn-refresh"].map($).filter((b) => b && !b.classList.contains("hidden"));
-function renderIslandFocus() {
-  const buttons = islandButtons();
-  document.querySelectorAll(".island-btn").forEach((b) => b.classList.toggle("focused", homeRow === "island" && b === buttons[islandIndex]));
-}
-let homeRow = "games"; // which row has the focus: "island", "games" (the dock) or "consoles"
-let selectedGame = null;
+const JUMP_COUNT = 10;
+let gamesKey = "";
+let lastLaunched = null; // { game, at }
+let phoneTab = "recent";
+const upright = window.matchMedia("(max-aspect-ratio: 1/1)");
 
 function gamesOf(s, consoleId) {
   return ((s.games || {})[consoleId]) || [];
 }
 
-function renderGames(s, current) {
-  const games = current ? gamesOf(s, current.id) : [];
-  const note = current ? ((s.gamesNote || {})[current.id] || "") : "";
-  show($("games-shelf"), games.length > 0 || !!note);
-  show($("games-note"), !!note);
-  $("games-note").textContent = note;
-  if (!games.find((g) => g.id === selectedGame)) selectedGame = games[0] ? games[0].id : null;
-  if (!games.length && homeRow === "games") homeRow = "consoles";
-  renderIslandFocus();
-  $("games-title").textContent = current ? `Games on ${current.name}` : "Games";
-  $("games-count").textContent = `${games.length} game${games.length === 1 ? "" : "s"}`;
-  const cols = homeCols();
-  const card = (g, labelled) => {
-    const tile = document.createElement("button");
-    const art = g.hero || g.image;
-    tile.className = "tile game" + (art ? " has-art" : "") + (homeRow === "games" && g.id === selectedGame ? " selected" : "");
-    tile.setAttribute("aria-label", `Play ${g.name}`);
-    tile.dataset.id = g.id;
-    if (art) tile.style.backgroundImage = `url("${art}")`;
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = g.name;
-    tile.append(name);
-    if (labelled) {
-      const label = document.createElement("span");
-      label.className = "label";
-      label.textContent = g.name;
-      tile.append(label);
-    }
-    // A click or tap plays it; the controller moves the focus (and the big title above).
-    tile.onclick = () => { selectedGame = g.id; homeRow = "games"; launchGame(g); };
-    return tile;
-  };
-  // The dock: the most recently played games, as many as fit; the rest below.
-  // Built again only when the games or the room changed; otherwise only the
-  // focus moves (a status arrives on every change, and pictures are heavy).
-  const key = cols + "|" + games.map((g) => `${g.id}\u0001${g.name}\u0001${g.hero || g.image || ""}`).join("\u0002");
-  if (key !== gamesKey) {
-    gamesKey = key;
-    $("game-tiles").replaceChildren(...games.slice(0, cols).map((g) => card(g, false)));
-    $("game-grid").replaceChildren(...games.slice(cols).map((g) => card(g, true)));
-  } else {
-    for (const tile of [...$("game-tiles").children, ...$("game-grid").children]) {
-      tile.classList.toggle("selected", homeRow === "games" && tile.dataset.id === selectedGame);
-    }
-  }
-  show($("games-more"), games.length > cols);
+// A steady colour per name, for games without a cover.
+function hueOf(text) {
+  let h = 0;
+  for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
 }
 
-let gamesKey = "";
-let colsKey = "";
-let lastCols = 6;
-
-// How many cards fit in a row (6 on a 16:9 screen, as Korie), from the CSS sizes.
-function homeCols() {
-  const probe = $("tile-probe");
-  const style = getComputedStyle(probe);
-  // While Home is hidden (a stream is on screen) nothing can be measured: keep
-  // the last layout instead of working one out from zeros.
-  if ($("home").classList.contains("hidden") || !probe.offsetWidth) return lastCols;
-  let tile = probe.offsetWidth - (parseFloat(style.paddingLeft) || 0);
-  if (!(tile > 40)) tile = 200;
-  const gap = Math.max(4, parseFloat(style.marginRight) || 20);
-  const width = $("home").clientWidth || window.innerWidth;
-  // As many cards as fit in the dock with a quarter of a card free at each end (room for
-  // the focused card to grow 1.2x); then the cards are widened so the row fills the dock.
-  // The grid below uses the same size, so its columns line up with the dock's.
-  const inset = parseFloat(getComputedStyle($("games-shelf")).marginLeft) || 0;
-  const inner = width - 2 * inset - 2;
-  const size = (n) => (inner - (n - 1) * gap) / (n + 0.5);
-  let cols = 2;
-  while (cols < 12 && size(cols + 1) >= tile * 0.92) cols++;
-  lastCols = cols;
-  const fitted = size(cols);
-  // Only when it changed: a new size makes the browser lay out and paint everything again.
-  const sizes = `${cols}|${fitted}`;
-  if (sizes !== colsKey) {
-    colsKey = sizes;
-    const home = $("home").style;
-    home.setProperty("--cols", cols);
-    home.setProperty("--tile-w", `${fitted}px`);
-    home.setProperty("--tile-h", `${fitted * 3 / 5}px`);
-    home.setProperty("--radius", `${fitted * 0.071}px`);
-  }
-  return cols;
+// "Yesterday", "3 days ago", "Last week": when something was last played.
+function ago(ms) {
+  if (!ms) return "";
+  const days = Math.floor((Date.now() - ms) / 86400000);
+  if (days < 1) return "Today";
+  if (days < 2) return "Yesterday";
+  if (days < 7) return `${days} days ago`;
+  if (days < 14) return "Last week";
+  if (days < 30) return `${Math.floor(days / 7)} weeks ago`;
+  if (days < 60) return "Last month";
+  if (days < 365) return `${Math.floor(days / 30)} months ago`;
+  return "Over a year ago";
 }
 
-window.addEventListener("resize", () => {
-  if (status && !$("home").classList.contains("hidden")) renderHome(status);
-});
+// Every game on every console once: { g, console, at } with `at` the last
+// time it was played (started by this profile here, or on the console itself).
+function allEntries(s) {
+  const mine = new Map(((s.recent || [])).map((r) => [r.game, r.at * 1000]));
+  const seen = new Map();
+  for (const c of s.consoles || []) {
+    for (const g of gamesOf(s, c.id)) {
+      const at = Math.max(mine.get(g.id) || 0, Date.parse(g.lastPlayed || "") || 0);
+      const old = seen.get(g.id);
+      if (!old || (c.id === selected && old.console !== selected)) seen.set(g.id, { g, console: c.id, at: Math.max(at, old ? old.at : 0) });
+    }
+  }
+  return [...seen.values()];
+}
 
-// What has the focus, shown big above the dock: the focused game (with its picture
-// filling the screen), or the console.
-function renderHero(s, current, live, liveHere) {
-  const games = current ? gamesOf(s, current.id) : [];
-  const game = homeRow !== "consoles" ? games.find((g) => g.id === selectedGame) : null;
-  const art = game ? (game.hero || game.image) : (games[0] && (games[0].hero || games[0].image));
+const consoleKind = (s, id) => "Xbox";
+const runningTitle = (s) => (s.stream.state === "live" ? (s.stream.title || "") : "");
+
+function gameCard(entry, s, inLibrary) {
+  const g = entry.g;
+  const running = !!runningTitle(s) && g.name === runningTitle(s) && s.stream.consoleId === entry.console;
+  const card = el("button", { className: "card" });
+  card.dataset.game = g.id;
+  card.dataset.running = running ? "1" : "";
+  card.setAttribute("aria-label", `Play ${g.name}`);
+  const art = g.square || g.image || g.hero;
+  const cover = el("span", { className: "cover" + (art ? "" : " none") });
+  if (art) cover.style.backgroundImage = `url("${art}")`;
+  else {
+    cover.style.setProperty("--hue", hueOf(g.name));
+    cover.textContent = g.name;
+  }
+  card.append(cover);
+  inLibrary = inLibrary || upright.matches;
+  if (running && !inLibrary) card.append(el("span", { className: "tag", textContent: "Running now" }));
+  const names = s.players.map((p) => p.name);
+  const playing = names.length ? `${names.length > 1 ? names.slice(0, -1).join(", ") + " and " : ""}${names[names.length - 1]} playing` : "";
+  const sub = running && inLibrary ? "Running now" : running && playing ? playing : (ago(entry.at) || "Installed");
+  card.append(el("span", { className: "plate" },
+    el("span", { className: "title", textContent: g.name }),
+    el("span", { className: "sub", textContent: sub }),
+    el("span", { className: "on", textContent: consoleKind(s, entry.console) })));
+  card.dataset.hero = g.hero || g.image || "";
+  card.onclick = () => launchGame(g, entry.console);
+  card.onfocus = () => { showBackdrop(card.dataset.hero); $("hint-a").textContent = running ? "Continue" : "Play"; };
+  return card;
+}
+
+// The focused game's picture, dimmed, behind Home.
+function showBackdrop(url) {
   const backdrop = $("hero-art");
-  if (art) backdrop.style.backgroundImage = `url("${art}")`;
-  backdrop.classList.toggle("on", !!art);
-  if (game) {
-    // The line above already names the console.
-    $("hero-label").textContent = liveHere ? "Streaming now" : "";
-    $("hero-title").textContent = game.name;
-    $("hero-meta").textContent = liveHere ? "Starts on the Xbox and joins the stream." : "Wakes the Xbox if it is asleep, starts the game and joins the stream.";
-    $("btn-play-label").textContent = "Play";
-    $("btn-play").disabled = !current;
-  } else {
-    $("hero-label").textContent = liveHere ? "Streaming now" : "Your console";
-    $("hero-title").textContent = current ? current.name : "No console found";
-    $("hero-meta").textContent = current
-      ? `${current.type} · ${powerText(current.power)} · Remote play ${current.remotePlay ? "on" : "off – turn on remote features on the console"}`
-      : "Turn on remote features on your Xbox, then press refresh.";
-    $("btn-play-label").textContent = liveHere ? "Join stream" : "Jump into Xbox";
-    $("btn-play").disabled = !current || (live && !liveHere);
-  }
-  show($("btn-wake"), !!current && current.power !== "On" && !liveHere);
-  show($("btn-stop"), live);
+  if (url && theme.art) backdrop.style.backgroundImage = `url("${url}")`;
+  backdrop.classList.toggle("on", !!url && theme.art);
 }
 
-function launchGame(g) {
-  if (!status || !selected) return;
+// Puts new children in place without losing the focus the player had.
+function swapKeyed(box, nodes, attr) {
+  const active = document.activeElement;
+  const had = active && box.contains(active) ? (active.dataset[attr] || "") : null;
+  box.replaceChildren(...nodes);
+  if (had === null) return;
+  const again = [...box.querySelectorAll("button, a, input, select")].find((c) => (c.dataset[attr] || "") === had) || box.querySelector("button");
+  if (again) again.focus({ preventScroll: true });
+}
+const swapCards = (box, cards) => swapKeyed(box, cards, "game");
+
+const myName = (s) => (s.you && s.you.profile && s.you.profile.name) || "";
+const initial = (name) => (name || "?").trim().charAt(0).toUpperCase() || "?";
+
+let avatarsKey = "";
+function renderAvatars(s) {
+  const me = s.you && s.you.profile;
+  const others = (s.people || []).filter((p) => !me || p.id !== me.id);
+  const key = JSON.stringify([me && me.name, others.map((p) => p.name)]);
+  if (key === avatarsKey) return;
+  avatarsKey = key;
+  const face = (name, cls) => {
+    const b = el("button", { className: "avatar" + cls, textContent: initial(name) });
+    b.dataset.key = name;
+    b.setAttribute("aria-label", name);
+    b.onclick = () => openLayer("who");
+    return b;
+  };
+  const add = el("button", { className: "avatar add", textContent: "+" });
+  add.dataset.key = "+";
+  add.setAttribute("aria-label", "Add a player");
+  add.onclick = () => openLayer("who");
+  swapKeyed($("avatars"), [face(me ? me.name : "Setup", " me"), ...others.slice(0, 4).map((p) => face(p.name, "")), add], "key");
+}
+
+function renderHome(s) {
+  const consoles = s.consoles || [];
+  if (!consoles.find((c) => c.id === selected)) {
+    const liveId = s.stream.state === "live" && s.stream.consoleId;
+    selected = liveId || (consoles.find((c) => c.remotePlay) || consoles[0] || {}).id || null;
+  }
+  const current = consoles.find((c) => c.id === selected);
+  const live = s.stream.state === "live";
+  document.body.classList.toggle("is-admin", !!s.admin || !s.setupDone);
+
+  $("console-name").textContent = current ? `${current.name} · ${powerText(current.power)}` : "No console found";
+  $("console-info").textContent = "";
+  $("power-dot").className = "dot " + (current && current.power === "On" ? "on" : current && current.power === "ConnectedStandby" ? "standby" : "");
+  $("server-name").textContent = `Server: ${s.thisDevice ? "This device" : location.hostname}`;
+
+  renderAvatars(s);
+  renderJump(s, current);
+  if (layer() === "library") renderLibrary(s);
+  if (layer() === "who") renderWho(s);
+  renderConsoles(s);
+  renderServers(s);
+  renderAddons(s);
+  const me = s.you && s.you.profile;
+  $("settings-who").textContent = me ? `Signed in as ${me.name}${me.admin ? " · Admin" : ""}` : "";
+  $("about-version").textContent = s.version ? `ZeroPlay ${s.version}` : "ZeroPlay";
+  ensureFocus();
+}
+
+// "Jump back in": the last games this profile played, on any console, then a card to all of them.
+function renderJump(s, current) {
+  const all = allEntries(s);
+  const timed = all.some((e) => e.at);
+  const recent = (timed ? [...all].sort((a, b) => b.at - a.at) : all).slice(0, JUMP_COUNT);
+  const tab = upright.matches ? phoneTab : "recent";
+  const shown = tab === "recent" ? recent : tab === "installed" ? all : [];
+  const note = current ? ((s.gamesNote || {})[current.id] || "") : "";
+  const name = myName(s);
+  $("games-count").textContent = `The last ${JUMP_COUNT} games ${name ? name + " " : ""}played, on any console`;
+  for (const b of $("phone-tabs").children) b.classList.toggle("active", b.dataset.tab === phoneTab);
+  show($("games-note"), !!note && all.length > 0);
+  $("games-note").textContent = note;
+  show($("game-tiles"), shown.length > 0);
+  show($("no-games"), shown.length === 0);
+  if (!shown.length) {
+    if (tab === "missing") {
+      $("empty-title").textContent = "Not available yet";
+      $("empty-text").textContent = "Games you own that are not installed will show here.";
+      show($("btn-wake"), false);
+    } else {
+      $("empty-title").textContent = current ? `No games from ${current.name} yet` : "No console found";
+      $("empty-text").textContent = current
+        ? (note || (current.power === "On"
+          ? "Its list of games is on the way."
+          : "The console has to be on or asleep (not fully shut down) for its games to show."))
+        : (s.consoleError || "Turn on remote features on your Xbox (Settings › Devices & connections › Remote features). Options (≡) has Look for consoles.");
+      show($("btn-wake"), !!current && current.power !== "On");
+    }
+    showBackdrop("");
+  }
+  const key = [tab, runningTitle(s), all.length,
+    s.players.map((p) => p.name).join(),
+    ...shown.map((e) => `${e.g.id}\u0001${e.g.name}\u0001${e.g.square || e.g.image || ""}\u0001${ago(e.at)}`)].join("\u0002");
+  if (key === gamesKey) return;
+  gamesKey = key;
+  const cards = shown.map((e) => gameCard(e, s, false));
+  if (tab === "recent" && all.length) {
+    const more = el("button", { className: "card more" },
+      el("span", { className: "big", textContent: "All games" }),
+      el("span", { className: "muted", textContent: `${all.length} in the library` }));
+    more.setAttribute("aria-label", "All games");
+    more.onclick = () => openLayer("library");
+    more.onfocus = () => { showBackdrop(""); $("hint-a").textContent = "Open"; };
+    cards.push(more);
+  }
+  swapCards($("game-tiles"), cards);
+}
+for (const b of $("phone-tabs").children) b.onclick = () => { phoneTab = b.dataset.tab; gamesKey = ""; if (status) renderHome(status); };
+upright.addEventListener("change", () => { gamesKey = ""; if (status) renderHome(status); });
+
+// ── Library ──────────────────────────────────────────────────────────────────
+// Every game, one entry per addon on the side (the list scrolls when long).
+
+const SHOWS = ["everything", "installed", "not installed", "locked"];
+const SORTS = ["last played", "name"];
+let libSource = "xbox";
+let libShow = 0;
+let libSort = 0;
+let libFilter = "";
+let libKey = "";
+let libSideKey = "";
+
+function librarySources(s) {
+  const n = allEntries(s).length;
+  return [{ id: "all", name: "All games", count: n }, { id: "xbox", name: "Xbox", count: n, dot: true }];
+}
+
+function renderLibrary(s) {
+  const sources = librarySources(s);
+  if (!sources.find((x) => x.id === libSource)) libSource = "xbox";
+  const sideKey = libSource + "|" + sources.map((x) => `${x.id}\u0001${x.count}`).join("\u0002");
+  if (sideKey !== libSideKey) {
+    libSideKey = sideKey;
+    swapKeyed($("lib-sources"), sources.map((x) => {
+      const item = el("button", { className: "source" + (x.id === libSource ? " active" : "") },
+        x.dot ? el("span", { className: "dot plain" }) : null,
+        el("span", { className: "name", textContent: x.name }),
+        el("span", { className: "n", textContent: String(x.count) }));
+      item.dataset.key = x.id;
+      item.onclick = () => { libSource = x.id; libKey = ""; renderLibrary(status); };
+      return item;
+    }), "key");
+  }
+  const source = sources.find((x) => x.id === libSource);
+  let games = allEntries(s);
+  const total = games.length;
+  $("lib-count").textContent = `${source.id === "all" ? "All games" : source.name} · ${total} game${total === 1 ? "" : "s"} · ${total} installed`;
+  $("lib-show").textContent = `Show: ${SHOWS[libShow]}`;
+  $("lib-sort").textContent = `Sort: ${SORTS[libSort]}`;
+  if (libShow >= 2) games = [];
+  const wanted = libFilter.trim().toLowerCase();
+  if (wanted) games = games.filter((e) => e.g.name.toLowerCase().includes(wanted));
+  if (libSort === 1) games = [...games].sort((a, b) => a.g.name.localeCompare(b.g.name));
+  else if (games.some((e) => e.at)) games = [...games].sort((a, b) => b.at - a.at);
+  show($("lib-empty"), games.length === 0);
+  $("lib-empty").textContent = libShow === 2 ? "Not available yet: games you own that are not installed will show here."
+    : libShow === 3 ? "Not available yet: games whose subscription has ended will show here, locked."
+    : wanted ? `No game matches "${libFilter.trim()}". Choose the search button again to clear it.`
+    : "The console has to be on or asleep for its games to show.";
+  const key = [libSource, libShow, libSort, wanted, runningTitle(s), ...games.map((e) => `${e.g.id}\u0001${e.g.name}\u0001${e.g.square || e.g.image || ""}\u0001${ago(e.at)}`)].join("\u0002");
+  if (key === libKey) return;
+  libKey = key;
+  swapCards($("game-grid"), games.map((e) => gameCard(e, s, true)));
+}
+
+function cycleSource(step) {
+  if (!status) return;
+  const ids = librarySources(status).map((x) => x.id);
+  libSource = ids[(ids.indexOf(libSource) + step + ids.length) % ids.length];
+  libKey = "";
+  renderLibrary(status);
+}
+
+async function searchGames() {
+  const text = await ask({ title: "Search", input: { placeholder: "Name of a game", value: libFilter }, options: [{ label: "Search", value: "ok" }, { label: "Show everything", value: "clear" }, { label: "Cancel", value: null }] });
+  if (text === null) return;
+  libFilter = text === "clear" ? "" : text;
+  libKey = "";
+  if (layer() !== "library") openLayer("library", true);
+  else if (status) renderLibrary(status);
+  const first = $("game-grid").firstElementChild;
+  if (first) focusEl(first);
+}
+$("btn-search").onclick = searchGames;
+$("lib-search").onclick = searchGames;
+$("lib-show").onclick = () => { libShow = (libShow + 1) % SHOWS.length; if (status) renderLibrary(status); };
+$("lib-sort").onclick = () => { libSort = (libSort + 1) % SORTS.length; if (status) renderLibrary(status); };
+$("lib-more").onclick = () => openLayer("addons");
+
+// ── Consoles (in Settings) ───────────────────────────────────────────────────
+
+let consolesKey = "";
+let consoleDetail = null; // the console whose settings are open
+let detailKey = "";
+
+function consoleState(s, c) {
+  if (s.stream.state === "live" && s.stream.consoleId === c.id) return "Streaming";
+  return powerText(c.power) + (c.remotePlay ? "" : " · remote features are off");
+}
+
+// A row of a settings list: its name, its value, and what choosing it does.
+function line(label, value, onclick, key) {
+  const row = el("button", { className: "line", type: "button", onclick },
+    el("span", { textContent: label }), el("span", { className: "value", textContent: value }));
+  row.dataset.key = key || label;
+  return row;
+}
+const notYet = (what) => toast(`${what} is not available yet.`, true);
+
+function renderConsoles(s) {
+  const consoles = s.consoles || [];
+  if (consoleDetail && !consoles.find((c) => c.id === consoleDetail)) consoleDetail = null;
+  show($("consoles-overview"), !consoleDetail);
+  show($("console-detail"), !!consoleDetail);
+  const key = consoles.map((c) => `${c.id}\u0001${c.name}\u0001${c.type}\u0001${consoleState(s, c)}\u0001${c.power}`).join("\u0002") + "|" + (s.consoleError || "") + "|" + (s.capture ? s.capture.device : "-");
+  if (key !== consolesKey) {
+    consolesKey = key;
+    swapKeyed($("console-list"), consoles.length ? consoles.map((c) => {
+      const row = el("button", { className: "console-row" },
+        el("span", { className: "dot " + (c.power === "On" ? "on" : c.power === "ConnectedStandby" ? "standby" : "") }),
+        el("span", { className: "main" }, el("b", { textContent: c.name }), el("small", { textContent: `${c.type || "Xbox"} · Xbox Remote Play` })),
+        el("span", { className: "state", textContent: consoleState(s, c) + (s.capture ? ` · picture from ${s.capture.device ? "capture card" : "remote play"}` : "") }));
+      row.dataset.key = c.id;
+      row.onclick = () => openConsole(c.id);
+      return row;
+    }) : [el("p", { className: "pane-note", textContent: s.consoleError || "No consoles found on this Microsoft account. Turn on remote features on your Xbox, then choose Add a console." })], "key");
+  }
+  if (consoleDetail) renderConsoleDetail(s, consoles.find((c) => c.id === consoleDetail));
+}
+
+function openConsole(id) {
+  consoleDetail = id;
+  detailKey = "";
+  if (status) renderConsoles(status);
+  focusEl($("console-rows").querySelector("button"));
+}
+function closeConsole() {
+  const id = consoleDetail;
+  consoleDetail = null;
+  if (status) renderConsoles(status);
+  focusEl([...$("console-list").children].find((r) => r.dataset.key === id) || $("console-list").firstElementChild);
+}
+$("console-back").onclick = closeConsole;
+
+function sendCapture(change) {
+  const c = (status && status.capture) || {};
+  const next = { device: c.device || null, audio: c.audioChoice || null, sharp: !!c.sharp, ...change };
+  if (!next.device) next.audio = null;
+  send({ t: "adminCapture", device: next.device, audio: next.audio, sharp: next.sharp });
+}
+
+// One press of the Xbox button, sent on to the console.
+function sendGuide() {
+  const local = sent.keys().next().value ?? 0;
+  const tap = (buttons) => send({ t: "pad", local, buttons, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0 });
+  tap(BTN.nexus);
+  setTimeout(() => tap(0), 150);
+}
+
+function renderConsoleDetail(s, c) {
+  const cap = s.capture;
+  const me = s.you && s.you.profile;
+  const mayHome = !me || me.xboxHome;
+  const live = s.stream.state === "live";
+  const liveHere = live && s.stream.consoleId === c.id;
+  const key = JSON.stringify([c, cap, mayHome, live, liveHere, s.admin && s.admin.profiles.map((p) => [p.admin, p.xboxHome])]);
+  $("console-title").textContent = c.name;
+  if (key === detailKey) return;
+  detailKey = key;
+  const rows = [];
+  rows.push(line("Status", `${c.type || "Xbox"} · ${liveHere ? "Streaming" : powerText(c.power)} · ${c.remotePlay ? "remote play ready" : "remote features are off"}`, async () => {
+    const options = [];
+    if (c.id !== selected) options.push({ label: "Show this console on Home", value: "use" });
+    if (c.power !== "On" && !liveHere) options.push({ label: `Wake ${c.name}`, value: "wake" });
+    if (live) options.push({ label: "End the stream for everyone", value: "stop", danger: true });
+    options.push({ label: "Look for consoles and games again", value: "refresh" }, { label: "Close", value: null });
+    const picked = await ask({ title: c.name, options });
+    if (picked === "use") chooseConsole(c.id);
+    else if (picked === "wake") { send({ t: "wake", id: c.id }); toast("Asked the console to wake up.", true); }
+    else if (picked === "stop") send({ t: "stop" });
+    else if (picked === "refresh") { send({ t: "refresh" }); toast("Looking for consoles and games…", true); }
+  }));
+  if (cap) {
+    const device = cap.devices.find((d) => d.path === cap.device);
+    rows.push(line("Picture from", cap.device ? `Capture card: ${device ? device.name : cap.device}${cap.active && cap.input ? " · " + cap.input : ""}` : "Xbox remote play", async () => {
+      const picked = await ask({ title: "Picture from", text: cap.devices.length ? "" : "No capture card found. See the note under the list.", options: [
+        { label: "Xbox remote play", value: "" },
+        ...cap.devices.map((d) => ({ label: `Capture card: ${d.name}`, note: d.reachable ? d.path : "not reachable yet", value: d.path })),
+        { label: "Cancel", value: null }] });
+      // Picking a card takes its sound too, unless chosen otherwise.
+      if (picked !== null) sendCapture({ device: picked || null, audio: picked ? (cap.audioChoice || "auto") : null });
+    }));
+    const sound = !cap.device || !cap.audioChoice ? "Xbox remote play" : cap.audioChoice === "auto" ? "The capture card" : `Sound card: ${(cap.audio.find((a) => a.id === cap.audioChoice) || { name: cap.audioChoice }).name}`;
+    rows.push(line("Sound from", sound, async () => {
+      if (!cap.device) return toast("Sound comes from Xbox remote play. Choose a capture card for the picture first.", true);
+      const picked = await ask({ title: "Sound from", options: [
+        { label: "Xbox remote play", value: "" }, { label: "The capture card", note: "found automatically", value: "auto" },
+        ...cap.audio.map((a) => ({ label: `Sound card: ${a.name}`, value: a.id })), { label: "Cancel", value: null }] });
+      if (picked !== null) sendCapture({ audio: picked || null });
+    }));
+    rows.push(line("Capture frame rate", cap.sharp ? "30 fps, sharper (up to 4K)" : "60 fps, smoother", () => {
+      if (!cap.device) return toast("Only used with a capture card.", true);
+      sendCapture({ sharp: !cap.sharp });
+    }));
+  }
+  rows.push(line("Open Xbox Home", "Installing games, updates, Xbox settings", () => {
+    if (!mayHome) return toast("Your profile may not open Xbox Home.", true);
+    if (live && !liveHere) return toast(`${s.stream.consoleName} is streaming now. End that stream first.`, true);
+    chooseConsole(c.id);
+    play();
+  }));
+  rows.push(line("Open the Xbox guide", "Achievements, friends and parties", () => {
+    if (!mayHome) return toast("Your profile may not press the Xbox button.", true);
+    if (!liveHere) return toast("Start a game or open Xbox Home first. In a game, hold the Xbox button for a second.", true);
+    sendGuide();
+    wantWatch = true;
+    onStatus(status);
+  }));
+  if (s.admin) {
+    const may = s.admin.profiles.filter((p) => p.xboxHome);
+    const who = may.length === s.admin.profiles.length ? "Everyone" : may.every((p) => p.admin) ? "Admins only" : `${may.length} profile${may.length === 1 ? "" : "s"}`;
+    rows.push(line("Who may open Xbox Home", who, () => { showSection("people"); focusEl(firstFocus($("profile-list"))); }));
+  }
+  rows.push(line("Xbox button in a game", "Opens the ZeroPlay menu", () => toast("The Xbox button opens ZeroPlay's menu. Hold it for a second to send it on to the Xbox.", true)));
+  swapKeyed($("console-rows"), rows, "key");
+  const notes = [];
+  if (cap) {
+    if (cap.device && !cap.active && !cap.gpu) notes.push("No graphics chip visible to ZeroPlay, so the processor encodes (uses more of it).");
+    if (cap.note) notes.push(cap.note);
+    if (cap.active && cap.input) notes.push(`The card sends ${cap.input}. Right now: ${cap.fps ?? 0} frames a second.`);
+    notes.push("The picture and sound source is shared by every console for now.");
+  }
+  $("cap-note").textContent = notes.join(" ");
+  show($("cap-help"), !!cap && !s.thisDevice && (cap.devices.length === 0 || cap.devices.some((d) => !d.reachable)));
+}
+
+$("btn-add-console").onclick = async () => {
+  const picked = await ask({ title: "Add a console", text: "Xbox consoles on the signed-in Microsoft account show up by themselves once remote features are on (Settings › Devices & connections › Remote features). Other consoles come with their addon.",
+    options: [{ label: "Look for consoles now", value: "refresh" }, { label: "Addons", value: "addons" }, { label: "Close", value: null }] });
+  if (picked === "refresh") { send({ t: "refresh" }); toast("Looking for consoles and games…", true); }
+  else if (picked === "addons") openLayer("addons");
+};
+
+function chooseConsole(id) {
+  selected = id;
+  gamesKey = "";
+  if (status) renderHome(status);
+}
+
+// ── Servers (in Settings) ────────────────────────────────────────────────────
+
+let serversKey = "";
+function renderServers(s) {
+  const p = s.playit || { state: "off" };
+  const outside = p.state === "running" ? "On" : p.state === "claiming" ? "Linking…" : "Off";
+  const n = (s.consoles || []).length;
+  const key = JSON.stringify([s.thisDevice, outside, n, remoteOpen]);
+  show($("remote"), remoteOpen);
+  if (key === serversKey) return;
+  serversKey = key;
+  const what = s.thisDevice ? "this device" : "this server";
+  const main = el("button", { className: "console-row", type: "button", onclick: () => toast(s.thisDevice ? "This is the server built into the app. It is the one in use." : "This is the server in use.", true) },
+    el("span", { className: "dot on" }),
+    el("span", { className: "main" },
+      el("b", { textContent: s.thisDevice ? "This device" : "This server" }),
+      el("small", { textContent: s.thisDevice ? "Built into the app · starts with it" : `Runs at home · ${location.host}` })),
+    el("span", { className: "tag", textContent: "Connected" }),
+    el("span", { className: "state", textContent: `${n} console${n === 1 ? "" : "s"} · 1 addon` }));
+  main.dataset.key = "main";
+  const lan = line(`Open ${what} on the home network`, s.thisDevice ? "Off" : "On", () => {
+    if (s.thisDevice) notYet("Opening this device on the home network");
+    else toast("This server is open on the home network. That is how it is reached.", true);
+  }, "lan");
+  const out = line(`Open ${what} to outside with playit.gg`, outside, () => {
+    remoteOpen = !remoteOpen;
+    renderServers(status);
+    if (remoteOpen) $("remote").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, "out");
+  lan.classList.add("sub");
+  out.classList.add("sub");
+  swapKeyed($("server-list"), [main, lan, out], "key");
+}
+$("btn-add-server").onclick = () => notYet("Adding other servers");
+
+// ── Addons ───────────────────────────────────────────────────────────────────
+
+let addonsDone = false;
+function renderAddons() {
+  if (addonsDone) return;
+  addonsDone = true;
+  const card = (name, state, desc, note, button, onclick) => {
+    const b = el("button", { textContent: button, onclick });
+    b.dataset.addon = name;
+    return el("div", { className: "addon" },
+      el("div", { className: "addon-top" }, el("h2", { textContent: name }), el("span", { className: "state", textContent: state })),
+      el("div", { className: "desc", textContent: desc }), el("div", { className: "small-note", textContent: note }), b);
+  };
+  $("addon-list").replaceChildren(
+    card("Xbox Remote Play", "Installed", "Play your own Xbox. Up to 4 players, game library, wake from sleep.", "Needs a ZeroPlay server at home, or runs on this device.", "Set up consoles",
+      () => { closeLayer(); if (layer() !== "settings") openLayer("settings"); showSection("consoles"); focusEl(firstFocus($("console-list")) || $("btn-add-console")); }),
+    card("PlayStation Remote Play", "Not installed", "Play your own PS4 or PS5. Linked once with a PIN from the console.", "Not tested on a real PlayStation yet. 1 player.", "Install",
+      () => notYet("The PlayStation Remote Play addon")),
+    card("GeForce NOW", "Not installed", "Cloud games from your own GeForce NOW account.", "Works without a server. Unofficial: NVIDIA can break it.", "Install",
+      () => notYet("The GeForce NOW addon")));
+}
+$("addon-link").onclick = () => notYet("Adding an addon from a link");
+
+// ── Who is playing ───────────────────────────────────────────────────────────
+
+function renderWho(s) {
+  const me = s.you && s.you.profile;
+  const people = [...(s.people || [])].sort((a, b) => (me && a.id === me.id ? -1 : me && b.id === me.id ? 1 : 0));
+  const slotOf = (name) => (s.players.find((p) => p.name === name) || {}).slot;
+  const items = people.map((p) => {
+    const slot = slotOf(p.name);
+    const mine = !!me && p.id === me.id;
+    const sub = [p.admin ? "Admin" : "", slot ? `${p.admin ? "p" : "P"}layer ${slot}` : "", mine && !slot && !p.admin ? "You" : ""].filter(Boolean).join(" · ") || "Profile";
+    const item = el("button", { className: "who-item" + (mine ? " me" : "") },
+      el("span", { className: "face", textContent: initial(p.name) }),
+      el("span", { className: "name", textContent: p.name }), el("span", { className: "sub", textContent: sub }));
+    item.dataset.key = p.id;
+    item.onclick = async () => {
+      if (mine) return closeLayer();
+      if (await confirmAsk(`Switch to ${p.name}?`, `${me ? me.name : "You"} will be logged out on this device, and ${p.name} logs in.`, `Log in as ${p.name}`)) {
+        try { localStorage.setItem("zp-login-name", p.name); } catch {}
+        logOut();
+      }
+    };
+    return item;
+  });
+  const guest = el("button", { className: "who-item add" },
+    el("span", { className: "face", textContent: "+" }), el("span", { className: "name", textContent: "Guest" }), el("span", { className: "sub", textContent: "Asks an admin first" }));
+  guest.dataset.key = "+";
+  guest.onclick = () => notYet("Playing as a guest");
+  swapKeyed($("who-list"), [...items, guest], "key");
+}
+
+function addProfile() {
+  if (!status || !status.admin) return toast("Only an admin can add a profile.", true);
+  while (layer() && layer() !== "settings") closeLayer();
+  if (layer() !== "settings") openLayer("settings");
+  showSection("people");
+  focusEl($("add-name"));
+}
+
+function launchGame(g, consoleId) {
+  if (!status) return;
+  const target = consoleId || selected;
+  if (!target) return;
+  selected = target;
   wantWatch = true;
-  send({ t: "launch", console: selected, game: g.id });
-  toast(`Starting ${g.name}…`, true);
+  lastLaunched = { game: g, at: Date.now() };
+  send({ t: "launch", console: target, game: g.id });
   if (status.stream.state === "live") onStatus(status);
 }
 
-function renderPlayers(s) {
+function playerChips(s) {
+  const turns = s.turns || {};
   const chips = s.players.map((p) => {
-    const chip = document.createElement("div");
-    chip.className = "player";
-    const badge = document.createElement("span");
-    badge.className = `badge p${p.slot}`;
-    badge.textContent = `P${p.slot}`;
-    chip.append(badge, p.you ? `${p.name} (you)` : p.name);
+    const chip = el("div", { className: "player" }, el("span", { className: `badge p${p.slot}`, textContent: `P${p.slot}` }),
+      p.name + (p.you && turns.enabled && turns.inControl && turns.secondsLeft != null ? ` · turn ends ${clock(turnLeft())}` : ""));
     return chip;
   });
-  if (s.watching.length) {
-    const chip = document.createElement("div");
-    chip.className = "player";
-    const badge = document.createElement("span");
-    badge.className = "badge watch";
-    badge.textContent = s.watching.length;
-    chip.append(badge, "watching");
-    chips.push(chip);
-  }
-  $("players").replaceChildren(...chips);
+  if (s.watching.length) chips.push(el("div", { className: "player plain", textContent: `${s.watching.length} watching` }));
+  return chips;
 }
 
 // ── Buttons ──────────────────────────────────────────────────────────────────
 
 $("btn-login").onclick = () => send({ t: "login" });
-$("btn-refresh").onclick = () => send({ t: "refresh" });
-$("btn-wake").onclick = () => { if (selected) { send({ t: "wake", id: selected }); toast("Asked the console to wake up.", true); } };
-$("btn-stop").onclick = () => send({ t: "stop" });
+const wakeConsole = () => { if (selected) { send({ t: "wake", id: selected }); toast("Asked the console to wake up.", true); } };
+$("btn-wake").onclick = wakeConsole;
 $("btn-cancel").onclick = () => send({ t: "stop" });
-$("btn-play").onclick = () => {
-  const games = status && selected ? gamesOf(status, selected) : [];
-  const game = homeRow !== "consoles" ? games.find((g) => g.id === selectedGame) : null;
-  if (game) launchGame(game);
-  else play();
+$("btn-library").onclick = () => openLayer("library");
+$("btn-players").onclick = () => openLayer("who");
+$("btn-recordings").onclick = () => toast("Recordings are saved to this device's downloads when you stop recording. A list of them here is not available yet.", true);
+$("btn-profiles").onclick = () => openLayer("settings");
+
+// The console at the top: pick which one Home shows.
+$("btn-console").onclick = async () => {
+  const consoles = (status && status.consoles) || [];
+  if (!consoles.length) return toast((status && status.consoleError) || "No consoles found. Turn on remote features on your Xbox.", true);
+  const picked = await ask({
+    title: "Console",
+    options: [...consoles.map((c) => ({ label: c.name, note: consoleState(status, c), value: c.id })), { label: "Close", value: null }],
+  });
+  if (picked) chooseConsole(picked);
 };
 
+async function closeGame() {
+  if (!status || status.stream.state !== "live") return toast("No game is running through ZeroPlay.", true);
+  const yes = await confirmAsk("Close the game?", "This ends the stream for everyone. Closing the game on the Xbox itself is not available yet, so it keeps running there.", "End the stream", true);
+  if (yes) { wantWatch = false; send({ t: "stop" }); }
+}
+
+$("btn-power").onclick = async () => {
+  if (!status) return;
+  const current = (status.consoles || []).find((c) => c.id === selected);
+  const live = status.stream.state === "live";
+  const options = [];
+  if (live) options.push({ label: "Join the stream", value: "join" }, { label: "End the stream for everyone", value: "stop", danger: true });
+  else if (current && current.power !== "On") options.push({ label: `Wake ${current.name}`, value: "wake" });
+  options.push({ label: "Log out", value: "logout" }, { label: "Close", value: null });
+  const picked = await ask({ title: "Power", options });
+  if (picked === "join") play();
+  else if (picked === "stop") send({ t: "stop" });
+  else if (picked === "wake") wakeConsole();
+  else if (picked === "logout") logOut();
+};
+
+async function homeOptions() {
+  const options = [{ label: "Look for consoles and games again", value: "refresh" }, { label: "Choose console", value: "console" }];
+  if (document.fullscreenEnabled) options.push({ label: document.fullscreenElement ? "Leave full screen" : "Full screen", value: "full" });
+  options.push({ label: "Log out", value: "logout" }, { label: "Close", value: null });
+  const picked = await ask({ title: "Options", options });
+  if (picked === "refresh") { send({ t: "refresh" }); toast("Looking for consoles and games…", true); }
+  else if (picked === "console") $("btn-console").click();
+  else if (picked === "full") toggleFullscreen();
+  else if (picked === "logout") logOut();
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+
+async function logOut() {
+  await fetch("/api/logout", { method: "POST" }).catch(() => {});
+  if (ws) ws.close();
+}
 
 function play() {
   if (!status || !selected) return;
   wantWatch = true;
   if (status.stream.state === "live") onStatus(status);
   else send({ t: "start", id: selected });
+}
+
+// The hint bar: every hint is also a button, for a mouse or a finger.
+function runHint(action) {
+  switch (action) {
+    case "ok": case "menu-ok": {
+      if (menuOpen && document.getElementById("dialog").classList.contains("hidden")) { const item = menuItems()[menuIndex]; if (item) item.click(); }
+      else activate(document.activeElement);
+      break;
+    }
+    case "back": goBack(); break;
+    case "menu-back": closeMenu(); break;
+    case "close-game": closeGame(); break;
+    case "players": openLayer("who"); break;
+    case "options": homeOptions(); break;
+    case "install": notYet("Installing a game on the Xbox from here"); break;
+    case "prev-section": stepSection(-1); break;
+    case "next-section": stepSection(1); break;
+    case "prev-source": cycleSource(-1); break;
+    case "next-source": cycleSource(1); break;
+    case "remove-addon": toast("Xbox Remote Play is built in for now and cannot be removed yet.", true); break;
+    case "add-profile": addProfile(); break;
+    case "reset-binds": resetControls(); break;
+    case "prev-pad": stepControlsTab(-1); break;
+    case "next-pad": stepControlsTab(1); break;
+  }
+}
+document.addEventListener("mousedown", (event) => { if (event.target.closest && event.target.closest(".hint[data-hint]")) event.preventDefault(); });
+document.addEventListener("click", (event) => {
+  const hint = event.target.closest && event.target.closest(".hint[data-hint]");
+  if (hint && hint.dataset.hint) runHint(hint.dataset.hint);
+});
+
+// A controller button that a hint on this screen names (X, Y, ≡, LB, RB).
+function pressHint(glyph) {
+  const root = menuOpen ? $("menu") : scopeRoot();
+  if (!root || root === $("dialog")) return false;
+  if (root === $("library") && (glyph === "LB" || glyph === "RB")) { cycleSource(glyph === "LB" ? -1 : 1); return true; }
+  for (const hint of root.querySelectorAll(".hint[data-hint]")) {
+    const g = hint.querySelector(".glyph");
+    if (g && g.textContent === glyph && hint.getClientRects().length) { runHint(hint.dataset.hint); return true; }
+  }
+  return false;
 }
 
 // ── Video ────────────────────────────────────────────────────────────────────
@@ -981,6 +1374,7 @@ function watchFrames(video) {
 watchFrames($("video"));
 
 function stopWatching() {
+  watchSince = 0;
   stopRecording();
   if (pc || feed) {
     if (pc) pc.close();
@@ -1010,6 +1404,7 @@ function showStats(height, fps, mbps) {
   if (fps) parts.push(`${Math.round(fps)} fps`);
   parts.push(`${mbps.toFixed(1)} Mbps`);
   $("stats").replaceChildren(...parts.map((p) => { const s = document.createElement("span"); s.textContent = p; return s; }));
+  $("menu-stats").textContent = parts.join(" · ");
 }
 
 setInterval(() => {
@@ -1079,66 +1474,68 @@ function currentQuality() {
   return q.current || q.setting || "max";
 }
 
-// A drop-down: pick once, so the stream restarts once.
-let qualityOpen = false;
+const QUALITY_SHORT = { max: "Max", high: "High", medium: "Medium", low: "Low" };
+let watchSince = 0; // when this device joined the stream
 
-function renderQuality() {
-  const now = currentQuality();
-  $("m-quality").textContent = `Quality: ${QUALITY_NAMES[now] || now} ${qualityOpen ? "▴" : "▾"}`;
+function stepQuality(step) {
   const allowed = allowedQualities();
-  document.querySelectorAll("#menu [data-quality]").forEach((el) => {
-    const q = el.dataset.quality;
-    show(el, qualityOpen && allowed.includes(q));
-    el.textContent = `${q === now ? "✓ " : ""}${QUALITY_NAMES[q]}`;
-  });
+  // "Max" is first in the list, so right (better) is one step back.
+  const i = allowed.indexOf(currentQuality());
+  const pick = allowed[Math.max(0, Math.min(allowed.length - 1, (i < 0 ? 0 : i) - step))];
+  if (!pick || pick === currentQuality()) return;
+  send({ t: "quality", quality: pick });
+  toast(`Picture quality: ${QUALITY_NAMES[pick]}. The picture comes back in a few seconds.`, true);
 }
 
-$("m-quality").onclick = () => {
-  qualityOpen = !qualityOpen;
+$("m-quality").onclick = async () => {
+  const now = currentQuality();
+  const options = allowedQualities().map((q) => ({ label: QUALITY_NAMES[q], note: q === now ? "Now" : "", value: q }));
+  options.push({ label: "Show stats while playing", note: statsOn ? "On" : "Off", value: "stats" });
+  if (document.fullscreenEnabled && !window.matchMedia("(display-mode: standalone)").matches) options.push({ label: document.fullscreenElement ? "Leave full screen" : "Full screen", value: "full" });
+  options.push({ label: "Close", value: null });
+  const picked = await ask({ title: "Picture quality", text: "One setting for everyone playing. Changing it restarts the picture for a few seconds.", options });
+  if (picked === "stats") { statsOn = !statsOn; localStorage.setItem("zp-stats", statsOn ? "on" : "off"); }
+  else if (picked === "full") toggleFullscreen();
+  else if (picked && picked !== now) {
+    send({ t: "quality", quality: picked });
+    toast(`Picture quality: ${QUALITY_NAMES[picked]}. The picture comes back in a few seconds.`, true);
+  }
   renderMenu();
 };
 
-document.querySelectorAll("#menu [data-quality]").forEach((el) => {
-  el.onclick = () => {
-    const pick = el.dataset.quality;
-    qualityOpen = false;
-    // Back onto the Quality line itself.
-    const visible = () => menuItems().filter((item) => !item.classList.contains("hidden"));
-    if (pick !== currentQuality()) {
-      send({ t: "quality", quality: pick });
-      toast(`Quality: ${QUALITY_NAMES[pick]}. The picture comes back in a few seconds.`, true);
-    }
-    renderMenu();
-    menuIndex = Math.max(0, visible().indexOf($("m-quality")));
-    renderMenu();
-  };
-});
+const menuValue = (id, text) => { $(id).querySelector(".value").textContent = text; };
+
+function controlsName() {
+  const pad = readPads()[0];
+  if (!pad) return "Keyboard and mouse";
+  return padName(pad.id);
+}
 
 function renderMenu() {
   if (!status) return;
-  $("menu-title").textContent = status.stream.consoleName || "Xbox";
-  const n = status.players.length;
-  $("menu-players").textContent = `${n} playing · ${status.watching.length} watching`;
-  $("m-sens").textContent = `Mouse sensitivity: ${mouseSens}`;
-  show($("m-sens"), mouseUsed);
+  $("menu-title").textContent = status.stream.title || status.stream.consoleName || "Xbox";
+  $("menu-chips").replaceChildren(...playerChips(status));
+  if (!watchSince) watchSince = Date.now();
+  const minutes = Math.floor((Date.now() - watchSince) / 60000);
+  $("menu-players").textContent = `${status.stream.consoleName || "Xbox"} · playing for ${minutes < 1 ? "under a minute" : minutes === 1 ? "1 minute" : minutes + " minutes"}`;
   const turns = status.turns || {};
-  show($("m-turns"), !!turns.enabled);
-  $("m-turns").textContent = `Take turns: ${turns.optedIn ? "on" : "off"}`;
-  show($("m-more-time"), !!(turns.enabled && turns.inControl && turns.secondsLeft != null && !turns.askedForTime));
   const turnText = !turns.enabled || !turns.optedIn ? ""
     : turns.inControl ? (turns.secondsLeft != null ? `Your turn: ${clock(turnLeft())} left` : "Your turn (nobody waiting)")
     : turns.waiting ? `In line: number ${turns.waiting}` : "";
   show($("menu-turn"), !!turnText);
   $("menu-turn").textContent = turnText;
-  renderQuality();
-  $("m-volume").textContent = muted ? "Volume: muted  ◀ ▶" : `Volume: ${volume}%  ◀ ▶`;
-  $("m-record").textContent = recorder ? `Stop recording (${clock(recordSeconds())})` : "Start recording";
-  $("m-stats").textContent = statsOn ? "Hide stats" : "Show stats";
-  show($("stats"), statsOn);
-  const visible = menuItems().filter((el) => !el.classList.contains("hidden"));
-  menuItems().forEach((el) => el.classList.toggle("active", el === visible[menuIndex]));
+  const n = status.players.length;
+  menuValue("m-players", `${n} playing`);
+  menuValue("m-volume", `◀ ${muted ? "Muted" : volume + "%"} ▶`);
+  menuValue("m-quality", `◀ ${QUALITY_SHORT[currentQuality()] || currentQuality()} ▶`);
+  menuValue("m-controls", controlsName());
+  menuValue("m-record", recorder ? clock(recordSeconds()) : "Off");
+  show($("stats"), statsOn && !menuOpen);
+  const items = menuItems();
+  if (menuIndex >= items.length) menuIndex = items.length - 1;
+  items.forEach((el, i) => el.classList.toggle("active", i === menuIndex));
   // Keep the selected item in view when moving with a controller.
-  if (menuOpen && visible[menuIndex]) visible[menuIndex].scrollIntoView({ block: "nearest" });
+  if (menuOpen && items[menuIndex]) items[menuIndex].scrollIntoView({ block: "nearest" });
 }
 
 function openMenu() {
@@ -1146,45 +1543,48 @@ function openMenu() {
   menuOpen = true;
   menuIndex = 0;
   releaseAll();
-  renderMenu();
   show($("menu"), true);
+  renderMenu();
 }
 
 function closeMenu() {
   menuOpen = false;
-  qualityOpen = false;
   show($("menu"), false);
+  renderMenu();
 }
 
+menuItems().forEach((item, i) => item.addEventListener("pointerenter", () => { if (menuOpen) { menuIndex = i; renderMenu(); } }));
 $("m-resume").onclick = closeMenu;
-$("c-players").onclick = () => {
+$("m-players").onclick = async () => {
+  const turns = (status && status.turns) || {};
+  const options = [];
+  if (turns.enabled) options.push({ label: "Take turns", note: turns.optedIn ? "On" : "Off", value: "turns" });
+  if (turns.enabled && turns.inControl && turns.secondsLeft != null && !turns.askedForTime) options.push({ label: "Ask for more time", value: "time" });
+  options.push({ label: "Each controller here is its own player", note: separatePlayers ? "On" : "Off", value: "separate" }, { label: "Close", value: null });
+  const names = status.players.map((p) => `P${p.slot} ${p.name}`).join(", ");
+  const picked = await ask({ title: "Players and turns", text: `${names || "Nobody is playing yet"}${status.watching.length ? ` · ${status.watching.length} watching` : ""}${turns.enabled ? "" : " · An admin can turn on turns in Settings."}`, options });
+  if (picked === "turns") send({ t: "turns", on: !turns.optedIn });
+  else if (picked === "time") send({ t: "requestTime" });
+  else if (picked === "separate") toggleSeparate();
+};
+function toggleSeparate() {
   separatePlayers = !separatePlayers;
   localStorage.setItem("zp-separate", separatePlayers ? "on" : "off");
   unplugAll();
   mergedWasActive = false;
+  controlsKey = "";
   renderControls();
-};
-$("m-turns").onclick = () => send({ t: "turns", on: !(status && status.turns && status.turns.optedIn) });
-$("m-more-time").onclick = () => send({ t: "requestTime" });
+}
 $("m-volume").onclick = () => { muted = !muted; applyAudio(); renderMenu(); };
 $("m-record").onclick = () => { if (recorder) stopRecording(); else startRecording(); renderMenu(); };
-$("m-sens").onclick = () => {
-  mouseSens = SENSITIVITIES[(SENSITIVITIES.indexOf(mouseSens) + 1) % SENSITIVITIES.length];
-  localStorage.setItem("zp-mouse-sens", String(mouseSens));
-  renderMenu();
+$("m-home").onclick = () => { closeMenu(); wantWatch = false; stopWatching(); onStatus(status); };
+$("m-end").onclick = async () => {
+  const yes = await confirmAsk("Close the game?", "This ends the stream for everyone. Closing the game on the Xbox itself is not available yet, so it keeps running there.", "End the stream", true);
+  if (yes) { closeMenu(); wantWatch = false; send({ t: "stop" }); }
 };
-$("m-fullscreen").onclick = () => {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else document.documentElement.requestFullscreen().catch(() => {});
-  closeMenu();
-};
-$("m-stats").onclick = () => {
-  statsOn = !statsOn;
-  localStorage.setItem("zp-stats", statsOn ? "on" : "off");
-  renderMenu();
-};
-$("m-home").onclick = () => { wantWatch = false; stopWatching(); onStatus(status); };
-$("m-end").onclick = () => { wantWatch = false; send({ t: "stop" }); };
+// Three fingers on the picture open the menu on a touch screen.
+$("stream").addEventListener("touchstart", (event) => { if (event.touches.length === 3 && !menuOpen) { event.preventDefault(); openMenu(); } }, { passive: false });
+
 
 // ── Controllers ──────────────────────────────────────────────────────────────
 
@@ -1226,15 +1626,20 @@ function padState(gp) {
     else if (buttonDown(list[i])) buttons |= BTN[target] || 0;
   }
   const axes = gp.axes || [];
-  const axis = (i) => {
+  const axis = (i, dead) => {
     const v = Number(axes[i]) || 0;
-    return Math.abs(v) < 0.08 ? 0 : Math.max(-1, Math.min(1, v));
+    return Math.abs(v) < dead / 100 ? 0 : Math.max(-1, Math.min(1, v));
   };
+  const trigger = (v) => (v < sticks.deadT / 100 ? 0 : v);
+  let left = [axis(0, sticks.deadL), -axis(1, sticks.deadL)];
+  let right = [axis(2, sticks.deadR), -axis(3, sticks.deadR)];
+  if (sticks.swap) [left, right] = [right, left];
+  if (sticks.invertRY) right[1] = -right[1];
   return {
     buttons,
-    lx: axis(0), ly: -axis(1), rx: axis(2), ry: -axis(3),
-    lt,
-    rt,
+    lx: left[0], ly: left[1], rx: right[0], ry: right[1],
+    lt: trigger(lt),
+    rt: trigger(rt),
   };
 }
 
@@ -1288,74 +1693,156 @@ function resetButtons(padId) {
 }
 
 let controlsOpen = false;
-let controlsIndex = 0;
-let controlsPad = null; // the chosen controller's id
+let controlsTab = null; // a controller's id, "kbm" or "touch"
+let controlsKey = "";
 let capture = null; // { target, padId, baseline: Set, until }
+
+// Sticks, triggers and rumble: saved on this device, for every controller.
+const sticks = { swap: false, deadL: 8, deadR: 8, invertRY: false, deadT: 0, rumble: true, ...loadJson("zp-sticks", {}) };
+const saveSticks = () => { localStorage.setItem("zp-sticks", JSON.stringify(sticks)); controlsKey = ""; renderControls(); };
+
+const padName = (id) => {
+  const short = id.replace(/\s*\(.*$/, "").trim();
+  if (/dualsense/i.test(id)) return "DualSense";
+  if (/dualshock|wireless controller/i.test(id)) return "PlayStation controller";
+  if (/xbox|xinput/i.test(id)) return "Xbox controller";
+  return short.slice(0, 28) || "Controller";
+};
 
 function openControls() {
   if (menuOpen) closeMenu();
   if (document.pointerLockElement) document.exitPointerLock();
   releaseAll();
   controlsOpen = true;
-  controlsIndex = 0;
-  renderControls();
+  controlsTab = null;
+  controlsKey = "";
+  controlsReturn = document.activeElement;
   show($("controls"), true);
+  renderControls();
+  focusEl(firstFocus($("controls-binds")) || firstFocus($("controls")));
 }
+let controlsReturn = null;
 
 function closeControls() {
   controlsOpen = false;
   capture = null;
   show($("controls"), false);
+  if (controlsReturn && controlsReturn.isConnected && controlsReturn.getClientRects().length) controlsReturn.focus({ preventScroll: true });
+  else ensureFocus();
+  controlsReturn = null;
 }
+
+function controlsTabs() {
+  const ids = [...new Set(readPads().map((p) => p.id))];
+  return [...ids.map((id) => ({ id, name: padName(id) })), { id: "kbm", name: "Keyboard and mouse" }, { id: "touch", name: "Touch" }];
+}
+function stepControlsTab(step) {
+  const ids = controlsTabs().map((t) => t.id);
+  controlsTab = ids[(ids.indexOf(controlsTab) + step + ids.length) % ids.length];
+  controlsKey = "";
+  renderControls();
+}
+function resetControls() {
+  if (controlsTab && controlsTab !== "kbm" && controlsTab !== "touch") { resetButtons(controlsTab); toast("Buttons are back to default.", true); }
+  else toast("Nothing to reset here.", true);
+  controlsKey = "";
+  renderControls();
+}
+
+// A row whose value steps with left and right (and with A).
+function stepper(label, value, change, key) {
+  const row = line(label, `◀ ${value} ▶`, () => change(1, true), key);
+  row.adjust = (step) => change(step, false);
+  return row;
+}
+const KEY_ROWS = [["Left stick", "W A S D"], ["Right stick", "The mouse, or I J K L"], ["A", "Space"], ["B", "B or Backspace"], ["X", "X"], ["Y", "Y"],
+  ["LB / RB", "Q / E, or the wheel"], ["LT / RT", "Z / C, or right / left click"], ["View / Menu", "Tab / Enter"], ["Stick presses", "F / G, or middle click"], ["D-pad", "Arrow keys"]];
 
 function renderControls() {
   if (!controlsOpen) return;
   const pads = readPads();
-  if (!pads.find((p) => p.id === controlsPad)) controlsPad = pads[0] ? pads[0].id : null;
-  const pad = pads.find((p) => p.id === controlsPad);
-  const short = (id) => id.replace(/\s*\(.*$/, "").slice(0, 40) || "Controller";
-  $("controls-pads").replaceChildren(
-    pad
-      ? el("button", { className: "menu-item", textContent: `Controller: ${short(pad.id)}${pads.length > 1 ? "  ◀ ▶" : ""}`, onclick: () => {
-          const ids = [...new Set(pads.map((p) => p.id))];
-          controlsPad = ids[(ids.indexOf(controlsPad) + 1) % ids.length];
-          renderControls();
-        } })
-      : el("p", { className: "muted small", textContent: "Connect a controller and press a button on it to change its buttons." }));
-  const count = pad ? (pad.buttons || []).length : 0;
-  const physicalFor = (target) => {
-    const found = [];
-    for (let i = 0; i < Math.max(count, TARGETS.length); i++) if (targetOf(controlsPad, i) === target) found.push(physicalName(i));
-    return found.length ? found.join(", ") : "—";
-  };
-  $("controls-binds").replaceChildren(...(pad ? [
-    ...TARGETS.map((t) => {
-      const item = el("button", { className: "menu-item", onclick: () => startCapture(t) },
-        TARGET_NAMES[t], el("span", { className: "bind", textContent: physicalFor(t) }));
-      return item;
-    }),
-    el("button", { className: "menu-item", textContent: "Reset buttons to default", onclick: () => { resetButtons(controlsPad); renderControls(); } }),
-    el("p", { className: "muted small", textContent: "Pick an action, then press the button for it. Extra buttons, such as back paddles, can be picked too when the browser sees them." }),
-  ] : []));
-  $("c-players").textContent = separatePlayers ? "Controllers here: each one is its own player" : "Controllers here: all play as one player";
-  $("g-on").textContent = `Gyro: ${gyro.on ? "on" : "off"}`;
-  $("g-stick").textContent = `Gyro moves: ${gyro.stick === "left" ? "left" : "right"} stick`;
-  $("g-sens").textContent = `Gyro sensitivity: ${gyro.sens}  ◀ ▶`;
-  $("g-invx").textContent = `Invert left/right: ${gyro.invX ? "on" : "off"}`;
-  $("g-invy").textContent = `Invert up/down: ${gyro.invY ? "on" : "off"}`;
-  $("g-hold").textContent = `Gyro only while LT is held: ${gyro.hold ? "on" : "off"}`;
-  show($("g-note"), !!gyroNote);
-  $("g-note").textContent = gyroNote;
+  const tabs = controlsTabs();
+  if (!tabs.find((t) => t.id === controlsTab)) controlsTab = tabs[0].id;
+  const pad = pads.find((p) => p.id === controlsTab);
   show($("capture"), !!capture);
   if (capture) $("capture").textContent = `Press the button for ${TARGET_NAMES[capture.target]}… (Esc cancels)`;
-  const items = controlsItems();
-  if (controlsIndex >= items.length) controlsIndex = items.length - 1;
-  items.forEach((item, i) => item.classList.toggle("active", i === controlsIndex));
-  if (items[controlsIndex]) items[controlsIndex].scrollIntoView({ block: "nearest" });
-}
+  show($("g-note"), !!gyroNote);
+  $("g-note").textContent = gyroNote;
+  const count = pad ? (pad.buttons || []).length : 0;
+  const key = JSON.stringify([tabs, controlsTab, count, binds[controlsTab], sticks, gyro, capture && capture.target, separatePlayers, mouseSens, status && myName(status)]);
+  if (key === controlsKey) return;
+  controlsKey = key;
 
-function controlsItems() {
-  return [...document.querySelectorAll("#controls .menu-item")].filter((el) => !el.classList.contains("hidden"));
+  swapKeyed($("controls-pads"), tabs.map((t) => {
+    const b = el("button", { textContent: t.name, className: t.id === controlsTab ? "active" : "" });
+    b.dataset.key = t.id;
+    b.onclick = () => { controlsTab = t.id; controlsKey = ""; renderControls(); };
+    return b;
+  }), "key");
+
+  const physicalFor = (target) => {
+    const found = [];
+    for (let i = 0; i < Math.max(count, TARGETS.length); i++) if (targetOf(controlsTab, i) === target) found.push(physicalName(i));
+    return found.length ? found.join(", ") : "Not set";
+  };
+  let rows;
+  if (pad) {
+    rows = TARGETS.map((t) => {
+      const waiting = capture && capture.target === t;
+      const row = line(TARGET_NAMES[t], waiting ? "Press a button…" : physicalFor(t), () => startCapture(t), t);
+      if (waiting) row.classList.add("waiting");
+      return row;
+    });
+  } else if (controlsTab === "kbm") {
+    rows = KEY_ROWS.map(([name, keys]) => line(name, keys, () => toast("Changing keys is not available yet.", true), name));
+  } else {
+    rows = [line("Touch controls", "Not available yet", () => notYet("Playing with touch controls"), "touch")];
+  }
+  swapKeyed($("controls-binds"), rows, "key");
+
+  const pct = (name, max) => (step, wrap) => {
+    let v = sticks[name] + step * 2;
+    if (v > max) v = wrap ? 0 : max;
+    if (v < 0) v = 0;
+    sticks[name] = v;
+    saveSticks();
+  };
+  const toggle = (name) => () => { sticks[name] = !sticks[name]; saveSticks(); };
+  const onOff = (v) => (v ? "On" : "Off");
+  const stickRows = [
+    line("Swap the sticks", onOff(sticks.swap), toggle("swap"), "swap"),
+    stepper("Left stick dead zone", `${sticks.deadL}%`, pct("deadL", 40), "deadL"),
+    stepper("Right stick dead zone", `${sticks.deadR}%`, pct("deadR", 40), "deadR"),
+    line("Invert right stick up/down", onOff(sticks.invertRY), toggle("invertRY"), "invertRY"),
+    stepper("Trigger dead zone", `${sticks.deadT}%`, pct("deadT", 40), "deadT"),
+    line("Rumble", onOff(sticks.rumble), toggle("rumble"), "rumble"),
+  ];
+  if (controlsTab === "kbm") {
+    stickRows.push(stepper("Mouse sensitivity", String(mouseSens), (step, wrap) => {
+      let i = SENSITIVITIES.indexOf(mouseSens) + step;
+      if (i >= SENSITIVITIES.length) i = wrap ? 0 : SENSITIVITIES.length - 1;
+      mouseSens = SENSITIVITIES[Math.max(0, i)];
+      localStorage.setItem("zp-mouse-sens", String(mouseSens));
+      controlsKey = "";
+      renderControls();
+    }, "mouse"));
+  }
+  swapKeyed($("controls-sticks"), stickRows, "key");
+
+  swapKeyed($("controls-gyro"), [
+    line("Gyro", onOff(gyro.on), () => setGyro(!gyro.on), "on"),
+    line("Moves", gyro.stick === "left" ? "Left stick" : "Right stick", () => { gyro.stick = gyro.stick === "left" ? "right" : "left"; saveGyro(); renderControls(); }, "stick"),
+    line("Only while holding", gyro.hold ? "LT" : "Always on", () => { gyro.hold = !gyro.hold; saveGyro(); renderControls(); }, "hold"),
+    stepper("Sensitivity", String(gyro.sens), (step, wrap) => changeGyroSens(wrap && GYRO_SENS.indexOf(gyro.sens) >= GYRO_SENS.length - 1 ? -(GYRO_SENS.length - 1) : step), "sens"),
+    line("Invert left/right", onOff(gyro.invX), () => { gyro.invX = !gyro.invX; saveGyro(); renderControls(); }, "invx"),
+    line("Invert up/down", onOff(gyro.invY), () => { gyro.invY = !gyro.invY; saveGyro(); renderControls(); }, "invy"),
+  ], "key");
+
+  swapKeyed($("controls-scope"), [
+    line("This profile, every device", "On this device for now", () => toast("Controls are saved on this device for now. Saving them with the profile is not available yet.", true), "profile"),
+    line("Different for this game", "Not available yet", () => notYet("Different controls per game"), "game"),
+    line("Each controller here is its own player", onOff(separatePlayers), toggleSeparate, "separate"),
+  ], "key");
 }
 
 function rawPressed(pad) {
@@ -1365,9 +1852,9 @@ function rawPressed(pad) {
 }
 
 function startCapture(target) {
-  const pad = readPads().find((p) => p.id === controlsPad);
+  const pad = readPads().find((p) => p.id === controlsTab);
   if (!pad) return;
-  capture = { target, padId: controlsPad, baseline: rawPressed(pad), until: performance.now() + 6000 };
+  capture = { target, padId: controlsTab, baseline: rawPressed(pad), until: performance.now() + 6000 };
   renderControls();
 }
 
@@ -1394,12 +1881,13 @@ $("btn-controls").onclick = openControls;
 setInterval(() => { if (controlsOpen && !capture) renderControls(); }, 1000);
 window.addEventListener("keydown", (event) => {
   if (!controlsOpen || event.code !== "Escape") return;
+  if (!$("dialog").classList.contains("hidden")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   if (capture) { capture = null; renderControls(); } else closeControls();
 }, true);
 $("m-controls").onclick = openControls;
-$("c-close").onclick = closeControls;
+
 
 // Gyro: this device's motion sensor (a phone or tablet held with a clip-on
 // controller) moves a stick. Controllers' own gyros are not readable by
@@ -1443,10 +1931,11 @@ async function setGyro(on) {
   }
   gyro.on = on;
   saveGyro();
+  controlsKey = "";
   if (on) {
     setTimeout(() => {
       if (gyro.on && (!motion || performance.now() - motion.at > 1500)) {
-        gyroNote = window.isSecureContext ? "No motion sensor found on this device." : "No motion data: this browser may only give it on an https address.";
+        controlsKey = ""; gyroNote = window.isSecureContext ? "No motion sensor found on this device." : "No motion data: this browser may only give it on an https address.";
         renderControls();
       }
     }, 1500);
@@ -1463,12 +1952,7 @@ function changeGyroSens(step) {
   renderControls();
 }
 
-$("g-on").onclick = () => setGyro(!gyro.on);
-$("g-stick").onclick = () => { gyro.stick = gyro.stick === "left" ? "right" : "left"; saveGyro(); renderControls(); };
-$("g-sens").onclick = () => changeGyroSens(GYRO_SENS.indexOf(gyro.sens) >= GYRO_SENS.length - 1 ? -(GYRO_SENS.length - 1) : 1);
-$("g-invx").onclick = () => { gyro.invX = !gyro.invX; saveGyro(); renderControls(); };
-$("g-invy").onclick = () => { gyro.invY = !gyro.invY; saveGyro(); renderControls(); };
-$("g-hold").onclick = () => { gyro.hold = !gyro.hold; saveGyro(); renderControls(); };
+
 
 // The stick movement from the gyro right now ([0, 0] when off).
 function gyroStick(ltHeld) {
@@ -1550,74 +2034,59 @@ function pressed(local, bits, bit) {
   return (bits & bit) && !(before & bit);
 }
 
-function navigate(bits, local) {
-  const onHome = !$("home").classList.contains("hidden");
-  if (controlsOpen) {
-    if (capture) return;
-    const items = controlsItems();
-    if (!items.length) return;
-    if (pressed(local, bits, BTN.down)) controlsIndex = (controlsIndex + 1) % items.length;
-    if (pressed(local, bits, BTN.up)) controlsIndex = (controlsIndex + items.length - 1) % items.length;
-    if (pressed(local, bits, BTN.a)) items[controlsIndex].click();
-    if (items[controlsIndex] && items[controlsIndex].id === "g-sens") {
-      if (pressed(local, bits, BTN.right)) changeGyroSens(1);
-      if (pressed(local, bits, BTN.left)) changeGyroSens(-1);
+// Up, down, left and right from a controller: the d-pad or the left stick,
+// repeating while held.
+const navHeld = new Map(); // local index → { dir, at, repeats }
+function navDirection(local, bits, state) {
+  let dir = null;
+  if (bits & BTN.up) dir = "up";
+  else if (bits & BTN.down) dir = "down";
+  else if (bits & BTN.left) dir = "left";
+  else if (bits & BTN.right) dir = "right";
+  else if (state && Math.abs(state.ly) > 0.6 && Math.abs(state.ly) >= Math.abs(state.lx)) dir = state.ly > 0 ? "up" : "down";
+  else if (state && Math.abs(state.lx) > 0.6) dir = state.lx > 0 ? "right" : "left";
+  const now = performance.now();
+  const held = navHeld.get(local);
+  if (!held || held.dir !== dir) {
+    navHeld.set(local, { dir, at: now, repeats: 0 });
+    return dir;
+  }
+  if (dir && now - held.at > (held.repeats ? 130 : 400)) {
+    held.at = now;
+    held.repeats++;
+    return dir;
+  }
+  return null;
+}
+
+function navigate(bits, local, state) {
+  const dialogOpen = !$("dialog").classList.contains("hidden");
+  if (controlsOpen && capture && !dialogOpen) return;
+  if (menuOpen && !dialogOpen && !controlsOpen) {
+    const items = menuItems();
+    const dir = navDirection(local, bits, state);
+    if (dir === "down") menuIndex = (menuIndex + 1) % items.length;
+    if (dir === "up") menuIndex = (menuIndex + items.length - 1) % items.length;
+    if (pressed(local, bits, BTN.a)) items[menuIndex].click();
+    const adjust = items[menuIndex] && items[menuIndex].dataset.adjust;
+    if (adjust && (dir === "left" || dir === "right")) {
+      if (adjust === "volume") changeVolume(dir === "right" ? 10 : -10);
+      else stepQuality(dir === "right" ? 1 : -1);
     }
-    if (pressed(local, bits, BTN.b)) closeControls();
-    renderControls();
+    if (pressed(local, bits, BTN.b) || pressed(local, bits, BTN.nexus)) closeMenu();
+    if (menuOpen) renderMenu();
     return;
   }
-  if (menuOpen) {
-    const items = menuItems().filter((el) => !el.classList.contains("hidden"));
-    if (pressed(local, bits, BTN.down)) menuIndex = (menuIndex + 1) % items.length;
-    if (pressed(local, bits, BTN.up)) menuIndex = (menuIndex + items.length - 1) % items.length;
-    if (pressed(local, bits, BTN.a)) items[menuIndex].click();
-    if (items[menuIndex] && items[menuIndex].dataset.adjust === "volume") {
-      if (pressed(local, bits, BTN.right)) changeVolume(10);
-      if (pressed(local, bits, BTN.left)) changeVolume(-10);
-    }
-    if (pressed(local, bits, BTN.b)) closeMenu();
-    if (menuOpen) renderMenu();
-  } else if (onHome && status) {
-    const games = gamesOf(status, selected);
-    const cols = homeCols();
-    if (homeRow === "games" && games.length) {
-      // The dock is the first row of the games; the grid below continues in the same columns.
-      let i = Math.max(0, games.findIndex((g) => g.id === selectedGame));
-      const col = i % cols;
-      if (pressed(local, bits, BTN.right) && col < cols - 1 && i + 1 < games.length) i += 1;
-      if (pressed(local, bits, BTN.left) && col > 0) i -= 1;
-      if (pressed(local, bits, BTN.up)) {
-        if (i - cols >= 0) i -= cols;
-        else { homeRow = "island"; islandIndex = 0; focusMoved(); return; }
-      }
-      if (pressed(local, bits, BTN.down)) {
-        if (i + cols < games.length) i += cols;
-        else if (Math.floor(i / cols) < Math.floor((games.length - 1) / cols)) i = games.length - 1;
-        else if ((status.consoles || []).length) { homeRow = "consoles"; focusMoved(); return; }
-      }
-      if (games[i].id !== selectedGame) { selectedGame = games[i].id; focusMoved(); }
-      if (pressed(local, bits, BTN.a)) launchGame(games[i]);
-    } else if (homeRow === "island") {
-      const buttons = islandButtons();
-      if (pressed(local, bits, BTN.right) && islandIndex < buttons.length - 1) { islandIndex++; renderIslandFocus(); }
-      if (pressed(local, bits, BTN.left) && islandIndex > 0) { islandIndex--; renderIslandFocus(); }
-      if (pressed(local, bits, BTN.down)) { homeRow = games.length ? "games" : "consoles"; focusMoved(); return; }
-      if (pressed(local, bits, BTN.a) && buttons[islandIndex]) buttons[islandIndex].click();
-    } else {
-      if (pressed(local, bits, BTN.up)) {
-        homeRow = games.length ? "games" : "island";
-        islandIndex = 0;
-        focusMoved();
-        return;
-      }
-      const ids = (status.consoles || []).map((c) => c.id);
-      const i = ids.indexOf(selected);
-      if (pressed(local, bits, BTN.right) && i < ids.length - 1) { selected = ids[i + 1]; focusMoved(); }
-      if (pressed(local, bits, BTN.left) && i > 0) { selected = ids[i - 1]; focusMoved(); }
-      if (pressed(local, bits, BTN.a)) play();
-    }
-  }
+  // Everywhere else the focus moves like a console's: to the nearest thing in that direction.
+  const dir = navDirection(local, bits, state);
+  if (dir) moveFocus(dir);
+  if (pressed(local, bits, BTN.a)) activate(document.activeElement);
+  if (pressed(local, bits, BTN.b)) goBack();
+  if (pressed(local, bits, BTN.x)) pressHint("X");
+  if (pressed(local, bits, BTN.y)) pressHint("Y");
+  if (pressed(local, bits, BTN.menu)) pressHint("≡");
+  if (pressed(local, bits, BTN.lb)) pressHint("LB");
+  if (pressed(local, bits, BTN.rb)) pressHint("RB");
 }
 
 // One player per browser by default: every controller, the keyboard and the
@@ -1644,6 +2113,7 @@ function combine(states) {
 }
 
 let mergedWasActive = false;
+const nexusDown = new Map(); // controller → when its Xbox button went down (-1: already sent on)
 
 function pollPads() {
   if (capture) runCapture();
@@ -1651,13 +2121,28 @@ function pollPads() {
   const playing = inStream && !menuOpen && !controlsOpen;
   const states = new Map(); // local index → state, for this tick
   let combo = false;
+  let wantsMenu = false;
   for (const gp of readPads()) {
     const state = padState(gp);
     if ((state.buttons & BTN.view) && (state.buttons & BTN.menu)) combo = true;
-    if (playing) states.set(gp.index, state);
-    else navigate(state.buttons, gp.index);
-    prevButtons.set(gp.index, state.buttons);
+    const held = state.buttons;
+    if (playing) {
+      // A short press of the Xbox button opens ZeroPlay's menu; held for a
+      // second it goes on to the Xbox (its guide).
+      const since = nexusDown.get(gp.index);
+      if (held & BTN.nexus) {
+        if (since === undefined) nexusDown.set(gp.index, performance.now());
+        else if (since > 0 && performance.now() - since > 800) { nexusDown.set(gp.index, -1); sendGuide(); }
+      } else if (since !== undefined) {
+        nexusDown.delete(gp.index);
+        if (since > 0) wantsMenu = true;
+      }
+      state.buttons &= ~BTN.nexus;
+      states.set(gp.index, state);
+    } else navigate(held, gp.index, state);
+    prevButtons.set(gp.index, held);
   }
+  if (wantsMenu) { openMenu(); return; }
   updateMouseStick();
   const kbActive = playing && (keysDown.size > 0 || mouseLocked());
   if (kbActive) states.set(KEYBOARD_LOCAL, keyboardState());
@@ -1724,7 +2209,7 @@ setInterval(pollTick, 8);
 
 const KEY_BUTTONS = {
   Space: BTN.a, KeyB: BTN.b, Backspace: BTN.b, KeyX: BTN.x, KeyY: BTN.y,
-  KeyQ: BTN.lb, KeyE: BTN.rb, Tab: BTN.view, Enter: BTN.menu, KeyH: BTN.nexus,
+  KeyQ: BTN.lb, KeyE: BTN.rb, Tab: BTN.view, Enter: BTN.menu,
   KeyF: BTN.ls, KeyG: BTN.rs,
   ArrowUp: BTN.up, ArrowDown: BTN.down, ArrowLeft: BTN.left, ArrowRight: BTN.right,
 };
@@ -1877,7 +2362,7 @@ window.addEventListener("blur", () => {
 
 function onRumble(r) {
   const gp = readPads().find((p) => p.index === r.local);
-  if (!gp || !gp.vibrationActuator || !r.ms) return;
+  if (!gp || !gp.vibrationActuator || !r.ms || !sticks.rumble) return;
   gp.vibrationActuator.playEffect("dual-rumble", {
     duration: r.ms,
     strongMagnitude: Math.min(1, r.left),
@@ -2029,13 +2514,13 @@ if (iosApp) {
   }, 1000);
 }
 
-// iPhones have no full-screen mode for pages; the home-screen app is full screen already.
-show($("m-fullscreen"), !!document.fullscreenEnabled && !window.matchMedia("(display-mode: standalone)").matches);
-
-// The island's clock.
+// The clock, on Home and in the game menu.
 function tick() {
   const now = new Date();
-  $("clock").textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const text = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  $("clock").textContent = text;
+  $("menu-clock").textContent = text;
+  if (menuOpen) renderMenu();
 }
 tick();
 setInterval(tick, 10000);
@@ -2059,3 +2544,354 @@ async function fromApp() {
 
 fromApp().finally(checkAccess);
 
+// ── Moving around: layers, focus, questions ─────────────────────────────────
+// Library, Settings, Addons, Look and themes and Who is playing lie over Home.
+// Wherever you are, the arrow keys, a TV remote and a controller move the
+// focus to the nearest thing in that direction; Enter or A chooses it, Escape
+// or B goes back.
+
+const LAYERS = { library: "library", settings: "profiles", addons: "addons", themes: "themes", who: "who" };
+const layers = []; // open layers, the top one last: { name, back }
+const layer = () => (layers.length ? layers[layers.length - 1].name : null);
+let settingsSection = "consoles";
+
+function openLayer(name, keepFilter) {
+  if (layer() === name) return;
+  layers.push({ name, back: document.activeElement });
+  profilesOpen = name === "settings";
+  if (name === "settings") {
+    lastAdmin = "";
+    const waiting = status && status.admin && (status.admin.requests.length || (status.admin.timeRequests || []).length);
+    showSection(waiting ? "people" : settingsSection);
+    if (status) renderProfiles(status);
+  }
+  if (name === "library") {
+    libKey = libSideKey = "";
+    if (!keepFilter) libFilter = "";
+    if (status) renderLibrary(status);
+  }
+  if (name === "who" && status) renderWho(status);
+  applyLayer();
+  const first = name === "library" ? $("game-grid").firstElementChild
+    : name === "settings" ? $("settings-nav").querySelector(".side-item.active")
+    : name === "who" ? $("who-list").querySelector(".me")
+    : name === "addons" ? $("addon-list").querySelector("button") : null;
+  focusEl(first && first.getClientRects().length ? first : firstFocus(scopeRoot()));
+}
+
+function closeLayer() {
+  const top = layers.pop();
+  if (!top) return;
+  profilesOpen = layer() === "settings";
+  if (top.name === "settings") { editing = null; consoleDetail = null; }
+  applyLayer();
+  if (top.back && top.back.isConnected && top.back.getClientRects().length) focusEl(top.back);
+  else ensureFocus();
+}
+
+function applyLayer() {
+  const top = layer();
+  for (const [name, id] of Object.entries(LAYERS)) show($(id), name === top);
+  $("home-main").inert = !!top;
+}
+
+const sectionItems = () => [...document.querySelectorAll("#settings-nav .side-item")].filter((i) => i.getClientRects().length || !i.classList.contains("admin-only") || document.body.classList.contains("is-admin"));
+function showSection(name) {
+  const items = [...document.querySelectorAll("#settings-nav .side-item")];
+  const wanted = items.find((i) => i.dataset.section === name);
+  if (!wanted || (wanted.classList.contains("admin-only") && !document.body.classList.contains("is-admin"))) name = "consoles";
+  // Addons and the look have a screen of their own.
+  if (name === "addons" || name === "look") { openLayer(name === "look" ? "themes" : "addons"); return; }
+  settingsSection = name;
+  if (name !== "consoles") consoleDetail = null;
+  for (const item of items) item.classList.toggle("active", item.dataset.section === name);
+  for (const pane of document.querySelectorAll("#profiles [data-pane]")) show(pane, pane.dataset.pane === name);
+  if (status) renderConsoles(status);
+}
+function stepSection(step) {
+  const items = sectionItems().filter((i) => i.dataset.section !== "addons" && i.dataset.section !== "look");
+  const i = items.findIndex((x) => x.dataset.section === settingsSection);
+  const next = items[(i + step + items.length) % items.length];
+  showSection(next.dataset.section);
+  focusEl(next);
+}
+for (const item of document.querySelectorAll("#settings-nav .side-item")) item.onclick = () => showSection(item.dataset.section);
+
+// What the arrows move within: the question on top, else Controls, else the open layer, else the screen showing.
+function scopeRoot() {
+  if (!$("dialog").classList.contains("hidden")) return $("dialog");
+  if (controlsOpen) return $("controls");
+  if (menuOpen) return null;
+  if (!$("home").classList.contains("hidden")) return layer() ? $(LAYERS[layer()]) : $("home-main");
+  for (const name of ["login", "setup", "signin", "waking", "notsetup"]) if (!$(name).classList.contains("hidden")) return $(name);
+  return null;
+}
+
+const FOCUSABLE = 'button, a[href], input, select, textarea';
+function focusables(root) {
+  return [...root.querySelectorAll(FOCUSABLE)].filter((e) => !e.disabled && e.getClientRects().length > 0 && !e.closest("[inert]") && !e.matches(".hint[data-hint]"));
+}
+const isTextField = (e) => !!e && e.matches && e.matches('input:not([type="checkbox"]):not([type="color"]), textarea');
+
+// Where the focus starts: not in a text field on a touch screen, where that
+// would pop up the keyboard (and on iOS take the controller's input away).
+function firstFocus(root) {
+  if (!root) return null;
+  const list = focusables(root);
+  const touch = window.matchMedia("(pointer: coarse)").matches;
+  return (touch ? list.find((e) => !isTextField(e)) : list[0]) || null;
+}
+
+function focusEl(e) {
+  if (!e) return;
+  e.focus({ preventScroll: true });
+  e.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+}
+
+// Keeps something focused, so the arrows always have a place to start from.
+function ensureFocus() {
+  const root = scopeRoot();
+  if (!root) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && root.contains(active) && active.getClientRects().length > 0) return;
+  const card = $("game-tiles").firstElementChild;
+  const first = root === $("home-main") && card && card.getClientRects().length ? card : firstFocus(root);
+  if (first) first.focus({ preventScroll: true });
+}
+
+// Whether `e` is not scrolled out of a list that `from` is not part of.
+function inSight(e, from) {
+  const r = e.getBoundingClientRect();
+  for (let p = e.parentElement; p && !p.contains(from); p = p.parentElement) {
+    const o = getComputedStyle(p);
+    if (!/auto|scroll|hidden/.test(o.overflowX + o.overflowY)) continue;
+    const c = p.getBoundingClientRect();
+    if (r.bottom <= c.top + 1 || r.top >= c.bottom - 1 || r.right <= c.left + 1 || r.left >= c.right - 1) return false;
+  }
+  return true;
+}
+
+function moveFocus(dir) {
+  const root = scopeRoot();
+  if (!root) return false;
+  const list = focusables(root);
+  if (!list.length) return false;
+  const from = document.activeElement;
+  if (!from || !list.includes(from)) {
+    focusEl(firstFocus(root) || list[0]);
+    return true;
+  }
+  // A value that steps with left and right.
+  if ((dir === "left" || dir === "right") && typeof from.adjust === "function") {
+    from.adjust(dir === "right" ? 1 : -1);
+    return true;
+  }
+  const a = from.getBoundingClientRect();
+  const horizontal = dir === "left" || dir === "right";
+  // In a row (the game cards, the round buttons) left and right stay in it.
+  const row = horizontal ? from.closest("[data-row]") : null;
+  let best = null;
+  let bestScore = Infinity;
+  for (const e of list) {
+    if (e === from) continue;
+    if (row && !row.contains(e)) continue;
+    const b = e.getBoundingClientRect();
+    // How far along the way, and how far off to the side.
+    let along;
+    let aside;
+    if (horizontal) {
+      along = dir === "right" ? b.left - a.right : a.left - b.right;
+      if (dir === "right" ? b.left + b.width / 2 <= a.left + a.width / 2 : b.left + b.width / 2 >= a.left + a.width / 2) continue;
+      aside = b.bottom < a.top ? a.top - b.bottom : b.top > a.bottom ? b.top - a.bottom : 0;
+    } else {
+      along = dir === "down" ? b.top - a.bottom : a.top - b.bottom;
+      if (dir === "down" ? b.top + b.height / 2 <= a.top + a.height / 2 : b.top + b.height / 2 >= a.top + a.height / 2) continue;
+      aside = b.right < a.left ? a.left - b.right : b.left > a.right ? b.left - a.right : 0;
+    }
+    // Something off to the side only counts when it can be seen right now
+    // (not a card scrolled out of a list somewhere else on the screen).
+    if (aside >= 1 && !inSight(e, from)) continue;
+    // Something beside the start (overlapping it on the way) is not "in that direction".
+    if (along < -Math.min(horizontal ? a.width : a.height, horizontal ? b.width : b.height) * 0.5) continue;
+    // Straight ahead wins over anything off to the side.
+    const off = horizontal ? Math.abs((a.top + a.bottom) - (b.top + b.bottom)) : Math.abs((a.left + a.right) - (b.left + b.right));
+    const score = aside ? 1e6 + Math.max(0, along) + aside * 3 : Math.max(0, along) + off * 0.02;
+    if (score < bestScore) {
+      bestScore = score;
+      best = e;
+    }
+  }
+  if (!best) return false;
+  focusEl(best);
+  return true;
+}
+
+// A or Enter on the focused thing. A list that cannot be opened with a
+// controller steps to its next choice instead.
+function activate(e) {
+  if (!e || e === document.body) return;
+  if (e.matches("select")) {
+    if (!e.options.length) return;
+    e.selectedIndex = (e.selectedIndex + 1) % e.options.length;
+    e.dispatchEvent(new Event("change", { bubbles: true }));
+    return;
+  }
+  if (isTextField(e)) return;
+  e.click();
+}
+
+function goBack() {
+  if (!$("dialog").classList.contains("hidden")) { closeDialog(null); return true; }
+  if (controlsOpen) { if (capture) { capture = null; renderControls(); } else closeControls(); return true; }
+  if (layer() === "settings" && consoleDetail && settingsSection === "consoles") { closeConsole(); return true; }
+  if (layer()) { closeLayer(); return true; }
+  if (!$("waking").classList.contains("hidden")) { send({ t: "stop" }); return true; }
+  return false;
+}
+
+window.addEventListener("keydown", (event) => {
+  const dialogOpen = !$("dialog").classList.contains("hidden");
+  const inStream = !$("stream").classList.contains("hidden");
+  const DIRS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+  const dir = DIRS[event.key];
+  if (!dialogOpen && !controlsOpen && inStream) {
+    if (!menuOpen) return;
+    // The in-game menu.
+    const items = menuItems();
+    const adjust = items[menuIndex] && items[menuIndex].dataset.adjust;
+    if (dir === "down" || dir === "up") {
+      event.preventDefault();
+      menuIndex = (menuIndex + (dir === "down" ? 1 : items.length - 1)) % items.length;
+      renderMenu();
+    } else if (event.key === "Enter" && items[menuIndex]) {
+      event.preventDefault();
+      items[menuIndex].click();
+    } else if (adjust && (dir === "left" || dir === "right")) {
+      event.preventDefault();
+      if (adjust === "volume") changeVolume(dir === "right" ? 10 : -10);
+      else stepQuality(dir === "right" ? 1 : -1);
+    }
+    return;
+  }
+  if (controlsOpen && capture) return;
+  const target = event.target;
+  const typing = isTextField(target);
+  if (dir) {
+    if (typing && (dir === "left" || dir === "right") && target.value) return;
+    if (target.matches && target.matches("select") && (dir === "up" || dir === "down")) return;
+    event.preventDefault();
+    moveFocus(dir);
+    return;
+  }
+  if (event.key === "Enter" && target.matches && target.matches('input[type="checkbox"]')) {
+    event.preventDefault();
+    target.click();
+    return;
+  }
+  if (event.key === "Enter" && target === $("dialog-input")) {
+    event.preventDefault();
+    closeDialog("ok");
+    return;
+  }
+  if (event.key === "Escape" || (event.key === "Backspace" && !typing)) {
+    if (goBack()) event.preventDefault();
+    return;
+  }
+  // The shoulder buttons and the other hint buttons, from a keyboard.
+  if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+  const glyph = { PageUp: "LB", PageDown: "RB", x: "X", y: "Y", ContextMenu: "≡", m: "≡" }[event.key];
+  if (glyph && pressHint(glyph)) event.preventDefault();
+});
+
+// A question, or a short list of choices. Gives back the chosen value, or
+// null. With `input`, the "ok" choice gives back what was typed.
+let dialogResolve = null;
+let dialogReturn = null;
+function ask({ title, text, options, input }) {
+  if (dialogResolve) closeDialog(null);
+  return new Promise((resolve) => {
+    dialogReturn = document.activeElement;
+    $("dialog-title").textContent = title;
+    $("dialog-text").textContent = text || "";
+    show($("dialog-text"), !!text);
+    show($("dialog-input"), !!input);
+    if (input) {
+      $("dialog-input").placeholder = input.placeholder || "";
+      $("dialog-input").value = input.value || "";
+    }
+    $("dialog-buttons").replaceChildren(...options.map((o) => {
+      const button = el("button", { className: o.danger ? "danger" : "", type: "button" },
+        el("span", { textContent: o.label }), o.note ? el("small", { textContent: o.note }) : null);
+      button.onclick = () => closeDialog(o.value);
+      return button;
+    }));
+    dialogResolve = resolve;
+    show($("dialog"), true);
+    const touch = window.matchMedia("(pointer: coarse)").matches;
+    const first = input && !touch ? $("dialog-input") : $("dialog-buttons").firstElementChild;
+    if (first) first.focus({ preventScroll: true });
+  });
+}
+function closeDialog(value) {
+  if (!dialogResolve) return;
+  const typed = !$("dialog-input").classList.contains("hidden");
+  if (typed && value === "ok") value = $("dialog-input").value;
+  show($("dialog"), false);
+  const resolve = dialogResolve;
+  dialogResolve = null;
+  if (dialogReturn && dialogReturn.isConnected && dialogReturn.getClientRects().length) dialogReturn.focus({ preventScroll: true });
+  else ensureFocus();
+  resolve(value);
+}
+$("dialog").addEventListener("click", (event) => { if (event.target === $("dialog")) closeDialog(null); });
+// Yes or no. For something that cannot be undone, Cancel comes first.
+function confirmAsk(title, text, yes, danger) {
+  const go = { label: yes, value: true, danger: !!danger };
+  const cancel = { label: "Cancel", value: false };
+  return ask({ title, text, options: danger ? [cancel, go] : [go, cancel] }).then((v) => v === true);
+}
+
+// ── Look: background, accent colour and size (saved on this device) ─────────
+
+const SIZES = [[0.9, "Small"], [1, "Normal"], [1.1, "Large"], [1.2, "Larger"]];
+const theme = { bg: "dark", accent: "#3DF5A7", art: true, follow: false, size: 1, ...loadJson("zp-theme", {}) };
+const prefersLight = window.matchMedia("(prefers-color-scheme: light)");
+
+function applyTheme() {
+  const root = document.documentElement;
+  if (!["dark", "light", "black", "midnight"].includes(theme.bg)) theme.bg = "dark";
+  if (!/^#[0-9a-f]{6}$/i.test(theme.accent)) theme.accent = "#3DF5A7";
+  if (!SIZES.find((s) => s[0] === theme.size)) theme.size = 1;
+  const bg = theme.follow ? (prefersLight.matches ? "light" : "dark") : theme.bg;
+  root.dataset.bg = bg;
+  root.style.setProperty("--accent", theme.accent);
+  root.style.setProperty("--scale", String(theme.size));
+  // Dark or white text on the accent, whichever reads better.
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(theme.accent.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  root.style.setProperty("--on-accent", 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? "#17181c" : "#ffffff");
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = getComputedStyle(root).getPropertyValue("--bg").trim() || "#17181c";
+  for (const button of document.querySelectorAll("#theme-bgs .bg-choice")) button.classList.toggle("active", button.dataset.bg === bg);
+  for (const button of document.querySelectorAll("#theme-accents .swatch")) button.classList.toggle("active", button.dataset.accent.toLowerCase() === theme.accent.toLowerCase());
+  $("theme-custom").value = theme.accent;
+  $("theme-follow").querySelector(".value").textContent = theme.follow ? "On" : "Off";
+  $("theme-art").querySelector(".value").textContent = theme.art ? "On" : "Off";
+  $("theme-size").querySelector(".value").textContent = `◀ ${SIZES.find((s) => s[0] === theme.size)[1]} ▶`;
+  if (!theme.art) showBackdrop("");
+  try { localStorage.setItem("zp-theme", JSON.stringify(theme)); } catch {}
+}
+for (const button of document.querySelectorAll("#theme-bgs .bg-choice")) button.onclick = () => { theme.bg = button.dataset.bg; theme.follow = false; applyTheme(); };
+for (const button of document.querySelectorAll("#theme-accents .swatch")) button.onclick = () => { theme.accent = button.dataset.accent; applyTheme(); };
+$("theme-custom").oninput = () => { theme.accent = $("theme-custom").value; applyTheme(); };
+$("theme-follow").onclick = () => { theme.follow = !theme.follow; applyTheme(); };
+$("theme-art").onclick = () => { theme.art = !theme.art; applyTheme(); };
+function stepSize(step, wrap) {
+  let i = SIZES.findIndex((s) => s[0] === theme.size) + step;
+  if (i >= SIZES.length) i = wrap ? 0 : SIZES.length - 1;
+  theme.size = SIZES[Math.max(0, i)][0];
+  applyTheme();
+}
+$("theme-size").onclick = () => stepSize(1, true);
+$("theme-size").adjust = (step) => stepSize(step, false);
+prefersLight.addEventListener("change", applyTheme);
+applyTheme();

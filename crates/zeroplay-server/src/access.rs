@@ -103,7 +103,22 @@ pub struct Profile {
     /// Highest stream quality this profile may pick.
     #[serde(default)]
     pub max_quality: Quality,
+    /// The games this profile started last, newest first (for Home).
+    #[serde(default)]
+    pub recent: Vec<Recent>,
 }
+
+/// A game a profile started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recent {
+    pub game: String,
+    pub console: String,
+    /// Seconds since 1970.
+    pub at: u64,
+}
+
+/// How many started games are remembered per profile.
+const RECENT_KEPT: usize = 30;
 
 fn yes() -> bool {
     true
@@ -444,6 +459,7 @@ impl Access {
                     xbox_home: true,
                     games: None,
                     max_quality: Quality::Max,
+                    recent: Vec::new(),
                 });
                 // Old sessions had no profile; they log in again.
                 stored.sessions.clear();
@@ -496,6 +512,33 @@ impl Access {
             stored.settings.turn_minutes = minutes;
         }
         self.save().await
+    }
+
+    /// Remembers that a profile started a game.
+    pub async fn played(&self, profile: &str, console: &str, game: &str) -> Result<()> {
+        {
+            let mut stored = self.stored.lock().unwrap();
+            let Some(p) = stored.profiles.iter_mut().find(|p| p.id == profile) else {
+                return Ok(());
+            };
+            p.recent.retain(|r| r.game != game);
+            p.recent.insert(
+                0,
+                Recent { game: game.to_owned(), console: console.to_owned(), at: now_secs() },
+            );
+            p.recent.truncate(RECENT_KEPT);
+        }
+        self.save().await
+    }
+
+    /// Everyone's name, for "Who is playing" (no passwords, no limits).
+    pub fn people(&self) -> Value {
+        let stored = self.stored.lock().unwrap();
+        stored
+            .profiles
+            .iter()
+            .map(|p| json!({ "id": p.id, "name": p.name, "admin": p.admin }))
+            .collect()
     }
 
     pub async fn set_capture(&self, capture: crate::capture::CaptureSettings) -> Result<()> {
@@ -577,6 +620,7 @@ impl Access {
                 xbox_home: true,
                 games: None,
                 max_quality: Quality::Max,
+                recent: Vec::new(),
             });
             stored.new_session(&id)
         };
@@ -678,6 +722,7 @@ impl Access {
                 xbox_home: true,
                 games: None,
                 max_quality: Quality::Max,
+                recent: Vec::new(),
             });
         }
         self.save().await
@@ -762,6 +807,7 @@ impl Access {
                     xbox_home: true,
                     games: None,
                     max_quality: Quality::Max,
+                    recent: Vec::new(),
                 });
             }
         }
