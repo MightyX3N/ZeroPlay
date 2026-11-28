@@ -504,6 +504,7 @@ mod tests {
             remote_addr: "127.0.0.1:0".parse().unwrap(),
             data_dir: data_dir.clone(),
             rtc_ports: vec![0],
+            discoverable: false,
         };
         let app = App::new(config).await.unwrap();
 

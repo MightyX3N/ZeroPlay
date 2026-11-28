@@ -1,0 +1,105 @@
+name: App release
+
+# On a version tag (v0.1.0): builds the ZeroPlay app for Windows and Linux,
+# checks that each one starts, and publishes both on a GitHub release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: ubuntu-22.04
+            name: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p zeroplay-app
+
+      - name: Check that it starts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:ZEROPLAY_DATA = Join-Path $env:RUNNER_TEMP "zeroplay-data"
+          $app = Start-Process -FilePath "target\release\zeroplay.exe" -PassThru
+          $answer = $null
+          foreach ($try in 1..30) {
+            Start-Sleep -Seconds 1
+            try { $answer = Invoke-RestMethod -Uri "http://127.0.0.1:47378/api/access" -TimeoutSec 2; break } catch {}
+          }
+          if (-not $answer) { throw "The server inside the app did not answer." }
+          "The server inside the app answered: $($answer | ConvertTo-Json -Compress)"
+          Start-Sleep -Seconds 5
+          if ($app.HasExited) { throw "The app closed by itself (exit code $($app.ExitCode)): its window did not open." }
+          "The app is still running with its window open."
+          Stop-Process -Id $app.Id -Force
+
+      - name: Check that it starts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          export ZEROPLAY_DATA="$RUNNER_TEMP/zeroplay-data"
+          export ZEROPLAY_BROWSER_ARGS="--headless=new --no-sandbox"
+          target/release/zeroplay &
+          for try in $(seq 1 30); do
+            sleep 1
+            if curl -fsS http://127.0.0.1:47378/api/access; then echo; echo "The server inside the app answered."; ok=1; break; fi
+          done
+          kill %1 || true
+          [ "${ok:-}" = 1 ]
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package\ZeroPlay | Out-Null
+          Copy-Item target\release\zeroplay.exe package\ZeroPlay\ZeroPlay.exe
+          Copy-Item docs\app.txt package\ZeroPlay\README.txt
+          Copy-Item LICENSE, CREDITS.md package\ZeroPlay\
+          Compress-Archive -Path package\ZeroPlay -DestinationPath "ZeroPlay-${{ matrix.name }}.zip"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p package/ZeroPlay
+          cp target/release/zeroplay package/ZeroPlay/zeroplay
+          cp docs/app.txt package/ZeroPlay/README.txt
+          cp LICENSE CREDITS.md package/ZeroPlay/
+          tar -C package -czf "ZeroPlay-${{ matrix.name }}.tar.gz" ZeroPlay
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZeroPlay-${{ matrix.name }}
+          path: |
+            ZeroPlay-${{ matrix.name }}.zip
+            ZeroPlay-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" files/* \
+            --title "ZeroPlay ${{ github.ref_name }}" \
+            --notes-file docs/release-notes.md

@@ -1,0 +1,31 @@
+ZeroPlay app
+============
+
+Play your Xbox on this computer, with any controller or with mouse and keyboard.
+
+Windows: open ZeroPlay.exe.
+  Windows may show "Windows protected your PC" the first time, because the
+  program is not signed: choose "More info", then "Run anyway".
+
+Linux: run ./zeroplay
+  It opens in an app window of Chrome, Chromium, Edge or Brave (one of them has
+  to be installed). Closing that window stops ZeroPlay.
+
+The first time:
+  1. Press "Get a sign-in code" and enter the code at microsoft.com/link.
+  2. Create your profile (a name and a password).
+  3. Pick a game, or "Jump into Xbox".
+
+On the Xbox, remote features have to be switched on:
+  Settings > Devices & connections > Remote features > Enable remote features.
+
+F11 switches full screen. In a game, F1 (or holding View + Menu) opens the menu.
+
+ZeroPlay runs its own small server inside the app, for this computer only:
+nothing else on your network can reach it. Its sign-in and settings are kept in
+  Windows: %APPDATA%\ZeroPlay
+  Linux:   ~/.local/share/zeroplay
+Delete that folder to start over.
+
+ZeroPlay is not made or endorsed by Microsoft. MIT licence; see LICENSE and CREDITS.md.
+https://github.com/MightyX3N/ZeroPlay

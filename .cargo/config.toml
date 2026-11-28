@@ -1,0 +1,4 @@
+# The Windows app carries its C runtime inside, so nothing else has to be
+# installed for it to start.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

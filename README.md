@@ -10,10 +10,29 @@ is Xbox Remote Play.
 
 The full plan is in [docs/plan.md](docs/plan.md).
 
-**Status: step 1 of the plan.** The server runs in Docker, signs in to
-Microsoft, wakes the console, holds the stream and passes it on to every
-player's browser, with each player's controllers in their own console slot.
-No game library, rebinding or apps yet.
+**Status.** The server signs in to Microsoft, wakes the console, holds the
+stream and passes it on to every player's browser, with each player's
+controllers in their own console slot, a game library and button rebinding.
+It runs in Docker on a NAS, and inside the ZeroPlay app for Windows and Linux.
+
+## The app (Windows and Linux)
+
+The app is the same server, started inside the app for this computer only, in
+its own window. No Docker and nothing else to install.
+
+Download it from the [latest release](https://github.com/MightyX3N/ZeroPlay/releases/latest):
+
+- **Windows:** unpack `ZeroPlay-windows-x64.zip` and open `ZeroPlay.exe`. Windows
+  may warn that the program is not signed: choose *More info*, then *Run anyway*.
+- **Linux:** unpack `ZeroPlay-linux-x64.tar.gz` and run `./zeroplay`. It opens in
+  an app window of Chrome, Chromium, Edge or Brave.
+
+Sign in with the code at microsoft.com/link, create your profile, and play. F11
+switches full screen. Sign-in and settings are kept in `%APPDATA%\ZeroPlay`
+(Windows) or `~/.local/share/zeroplay` (Linux).
+
+Or build it: `cargo build --release -p zeroplay-app` (the program is
+`target/release/zeroplay`).
 
 ## Run the server
 
@@ -171,6 +190,7 @@ cannot prove that a real Xbox accepts the same bytes; the checklist above does t
 | `crates/zeroplay-xbox` | Xbox Remote Play: sign-in, console list, session API, WebRTC stream, input packets |
 | `crates/zeroplay-spike` | The command-line test tool |
 | `crates/zeroplay-server` | The server: web page, sign-in, stream relay to players, controller slots |
+| `crates/zeroplay-app` | The app for Windows and Linux: the server inside, shown in its own window |
 | `Dockerfile`, `docker-compose.yml` | The Docker image, with the playit.gg agent |
 | `docs/plan.md` | The plan: NAS server, relay, input layer, addons, apps |
 

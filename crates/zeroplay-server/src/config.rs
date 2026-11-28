@@ -17,6 +17,9 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// UDP ports for the players' video. One per connected player or watcher.
     pub rtc_ports: Vec<u16>,
+    /// Answer "zeroplay?" on the home network (UDP 7377), so apps find this
+    /// server by themselves. Off for an app's own server that is not opened.
+    pub discoverable: bool,
 }
 
 impl Config {
@@ -40,6 +43,7 @@ impl Config {
             remote_addr,
             data_dir,
             rtc_ports,
+            discoverable: true,
         })
     }
 }
