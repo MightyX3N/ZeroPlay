@@ -12,10 +12,10 @@ use std::path::Path;
 use anyhow::Result;
 
 #[cfg(windows)]
-pub use windows::{failed, show};
+pub use windows::{close, failed, show};
 
 #[cfg(not(windows))]
-pub use other::{failed, show};
+pub use other::{close, failed, show};
 
 #[cfg(windows)]
 mod windows {
@@ -31,6 +31,16 @@ mod windows {
     enum FromPage {
         Fullscreen(bool),
         ToggleFullscreen,
+        Close,
+    }
+
+    static CLOSER: std::sync::Mutex<Option<tao::event_loop::EventLoopProxy<FromPage>>> = std::sync::Mutex::new(None);
+
+    /// Closes the window from another thread, as if its X was clicked.
+    pub fn close() {
+        if let Some(proxy) = CLOSER.lock().unwrap().as_ref() {
+            let _ = proxy.send_event(FromPage::Close);
+        }
     }
 
     /// The page asks for full screen as on any site (the in-game menu, or F11);
@@ -56,6 +66,7 @@ mod windows {
             .context("opening the window")?;
 
         let proxy = event_loop.create_proxy();
+        *CLOSER.lock().unwrap() = Some(event_loop.create_proxy());
         let mut context = WebContext::new(Some(browser_data.to_path_buf()));
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_url(url)
@@ -84,8 +95,12 @@ mod windows {
                 Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                     *control_flow = ControlFlow::Exit;
                 }
+                Event::UserEvent(FromPage::Close) => {
+                    *control_flow = ControlFlow::Exit;
+                }
                 Event::UserEvent(message) => {
                     let on = match message {
+                        FromPage::Close => return,
                         FromPage::Fullscreen(on) => on,
                         FromPage::ToggleFullscreen => window.fullscreen().is_none(),
                     };
@@ -125,6 +140,17 @@ mod other {
         "brave-browser",
     ];
 
+    static CLOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Closes the window from another thread.
+    pub fn close() {
+        CLOSE.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn closing() -> bool {
+        CLOSE.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn show(url: &str, browser_data: &Path) -> Result<()> {
         let chosen = std::env::var("ZEROPLAY_BROWSER").ok().filter(|b| !b.trim().is_empty());
         let candidates: Vec<String> = match chosen {
@@ -148,7 +174,14 @@ mod other {
             match command.spawn() {
                 Ok(mut child) => {
                     println!("ZeroPlay is open in {browser}. Close its window to stop ZeroPlay.");
-                    let _ = child.wait();
+                    while !matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                        if closing() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                    }
                     return Ok(());
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -162,7 +195,10 @@ mod other {
         let _ = Command::new("xdg-open").arg(url).spawn();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(async {
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async { while !closing() { tokio::time::sleep(std::time::Duration::from_millis(150)).await; } } => {}
+            }
         });
         Ok(())
     }

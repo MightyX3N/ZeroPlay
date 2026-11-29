@@ -505,6 +505,7 @@ mod tests {
             data_dir: data_dir.clone(),
             rtc_ports: vec![0],
             discoverable: false,
+            host: None,
         };
         let app = App::new(config).await.unwrap();
 

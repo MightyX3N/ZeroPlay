@@ -424,686 +424,6 @@ function powerText(power) {
   return power || "Unknown";
 }
 
-// ── Home ─────────────────────────────────────────────────────────────────────
-// Who is here and the console at the top, the last games as cover cards, and
-// the ways onward as round buttons.
-
-const JUMP_COUNT = 10;
-let gamesKey = "";
-let lastLaunched = null; // { game, at }
-let phoneTab = "recent";
-const upright = window.matchMedia("(max-aspect-ratio: 1/1)");
-
-function gamesOf(s, consoleId) {
-  return ((s.games || {})[consoleId]) || [];
-}
-
-// A steady colour per name, for games without a cover.
-function hueOf(text) {
-  let h = 0;
-  for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) % 360;
-  return h;
-}
-
-// "Yesterday", "3 days ago", "Last week": when something was last played.
-function ago(ms) {
-  if (!ms) return "";
-  const days = Math.floor((Date.now() - ms) / 86400000);
-  if (days < 1) return "Today";
-  if (days < 2) return "Yesterday";
-  if (days < 7) return `${days} days ago`;
-  if (days < 14) return "Last week";
-  if (days < 30) return `${Math.floor(days / 7)} weeks ago`;
-  if (days < 60) return "Last month";
-  if (days < 365) return `${Math.floor(days / 30)} months ago`;
-  return "Over a year ago";
-}
-
-// Every game on every console once: { g, console, at } with `at` the last
-// time it was played (started by this profile here, or on the console itself).
-function allEntries(s) {
-  const mine = new Map(((s.recent || [])).map((r) => [r.game, r.at * 1000]));
-  const seen = new Map();
-  for (const c of s.consoles || []) {
-    for (const g of gamesOf(s, c.id)) {
-      // Only what was started through ZeroPlay: the console's own "last active" time is not when a game was played.
-      const at = mine.get(g.id) || 0;
-      const old = seen.get(g.id);
-      if (!old || (c.id === selected && old.console !== selected)) seen.set(g.id, { g, console: c.id, at: Math.max(at, old ? old.at : 0) });
-    }
-  }
-  return [...seen.values()];
-}
-
-const consoleKind = (s, id) => "Xbox";
-const runningTitle = (s) => (s.stream.state === "live" ? (s.stream.title || "") : "");
-
-function gameCard(entry, s, inLibrary) {
-  const g = entry.g;
-  const running = !!runningTitle(s) && g.name === runningTitle(s) && s.stream.consoleId === entry.console;
-  const card = el("button", { className: "card" });
-  card.dataset.game = g.id;
-  card.dataset.running = running ? "1" : "";
-  card.setAttribute("aria-label", `Play ${g.name}`);
-  const art = g.square || g.image || g.hero;
-  const cover = el("span", { className: "cover" + (art ? "" : " none") });
-  if (art) cover.style.backgroundImage = `url("${art}")`;
-  else {
-    cover.style.setProperty("--hue", hueOf(g.name));
-    cover.textContent = g.name;
-  }
-  card.append(cover);
-  inLibrary = inLibrary || upright.matches;
-  if (running && !inLibrary) card.append(el("span", { className: "tag", textContent: "Running now" }));
-  const names = s.players.map((p) => p.name);
-  const playing = names.length ? `${names.length > 1 ? names.slice(0, -1).join(", ") + " and " : ""}${names[names.length - 1]} playing` : "";
-  const sub = running && inLibrary ? "Running now" : running && playing ? playing : (ago(entry.at) || "Installed");
-  card.append(el("span", { className: "plate" },
-    el("span", { className: "title", textContent: g.name }),
-    el("span", { className: "sub", textContent: sub }),
-    el("span", { className: "on", textContent: consoleKind(s, entry.console) })));
-  card.dataset.hero = g.hero || g.image || "";
-  card.onclick = () => launchGame(g, entry.console);
-  card.onfocus = () => { showBackdrop(card.dataset.hero); $("hint-a").textContent = running ? "Continue" : "Play"; };
-  return card;
-}
-
-// The focused game's picture, dimmed, behind Home.
-function showBackdrop(url) {
-  const backdrop = $("hero-art");
-  if (url && theme.art) backdrop.style.backgroundImage = `url("${url}")`;
-  backdrop.classList.toggle("on", !!url && theme.art);
-}
-
-// Puts new children in place without losing the focus the player had.
-function swapKeyed(box, nodes, attr) {
-  const active = document.activeElement;
-  const had = active && box.contains(active) ? (active.dataset[attr] || "") : null;
-  box.replaceChildren(...nodes);
-  if (had === null) return;
-  const again = [...box.querySelectorAll("button, a, input, select")].find((c) => (c.dataset[attr] || "") === had) || box.querySelector("button");
-  if (again) again.focus({ preventScroll: true });
-}
-const swapCards = (box, cards) => swapKeyed(box, cards, "game");
-
-const myName = (s) => (s.you && s.you.profile && s.you.profile.name) || "";
-const initial = (name) => (name || "?").trim().charAt(0).toUpperCase() || "?";
-
-let avatarsKey = "";
-function renderAvatars(s) {
-  const me = s.you && s.you.profile;
-  const others = (s.people || []).filter((p) => !me || p.id !== me.id);
-  const key = JSON.stringify([me && me.name, others.map((p) => p.name)]);
-  if (key === avatarsKey) return;
-  avatarsKey = key;
-  const face = (name, cls) => {
-    const b = el("button", { className: "avatar" + cls, textContent: initial(name) });
-    b.dataset.key = name;
-    b.setAttribute("aria-label", name);
-    b.onclick = () => openLayer("who");
-    return b;
-  };
-  const add = el("button", { className: "avatar add", textContent: "+" });
-  add.dataset.key = "+";
-  add.setAttribute("aria-label", "Add a player");
-  add.onclick = () => openLayer("who");
-  swapKeyed($("avatars"), [face(me ? me.name : "Setup", " me"), ...others.slice(0, 4).map((p) => face(p.name, "")), add], "key");
-}
-
-function renderHome(s) {
-  const consoles = s.consoles || [];
-  if (!consoles.find((c) => c.id === selected)) {
-    const liveId = s.stream.state === "live" && s.stream.consoleId;
-    selected = liveId || (consoles.find((c) => c.remotePlay) || consoles[0] || {}).id || null;
-  }
-  const current = consoles.find((c) => c.id === selected);
-  const live = s.stream.state === "live";
-  document.body.classList.toggle("is-admin", !!s.admin || !s.setupDone);
-
-  $("console-name").textContent = current ? `${current.name} · ${powerText(current.power)}` : "No console found";
-  $("console-info").textContent = "";
-  $("power-dot").className = "dot " + (current && current.power === "On" ? "on" : current && current.power === "ConnectedStandby" ? "standby" : "");
-  $("server-name").textContent = `Server: ${s.thisDevice ? "This device" : location.hostname}`;
-
-  renderAvatars(s);
-  renderJump(s, current);
-  if (layer() === "library") renderLibrary(s);
-  if (layer() === "who") renderWho(s);
-  renderConsoles(s);
-  renderServers(s);
-  renderAddons(s);
-  const me = s.you && s.you.profile;
-  $("settings-who").textContent = me ? `Signed in as ${me.name}${me.admin ? " · Admin" : ""}` : "";
-  $("about-version").textContent = s.version ? `ZeroPlay ${s.version}` : "ZeroPlay";
-  ensureFocus();
-}
-
-// "Jump back in": the last games this profile played, on any console, then a card to all of them.
-function renderJump(s, current) {
-  const all = allEntries(s);
-  const timed = all.some((e) => e.at);
-  const recent = (timed ? [...all].sort((a, b) => b.at - a.at) : all).slice(0, JUMP_COUNT);
-  const tab = upright.matches ? phoneTab : "recent";
-  const shown = tab === "recent" ? recent : tab === "installed" ? all : [];
-  const note = current ? ((s.gamesNote || {})[current.id] || "") : "";
-  const name = myName(s);
-  $("games-count").textContent = `The last ${JUMP_COUNT} games ${name ? name + " " : ""}played, on any console`;
-  for (const b of $("phone-tabs").children) b.classList.toggle("active", b.dataset.tab === phoneTab);
-  show($("games-note"), !!note && all.length > 0);
-  $("games-note").textContent = note;
-  show($("game-tiles"), shown.length > 0);
-  show($("no-games"), shown.length === 0);
-  if (!shown.length) {
-    if (tab === "missing") {
-      $("empty-title").textContent = "Not available yet";
-      $("empty-text").textContent = "Games you own that are not installed will show here.";
-      show($("btn-wake"), false);
-    } else {
-      $("empty-title").textContent = current ? `No games from ${current.name} yet` : "No console found";
-      $("empty-text").textContent = current
-        ? (note || (current.power === "On"
-          ? "Its list of games is on the way."
-          : "The console has to be on or asleep (not fully shut down) for its games to show."))
-        : (s.consoleError || "Turn on remote features on your Xbox (Settings › Devices & connections › Remote features). Options (≡) has Look for consoles.");
-      show($("btn-wake"), !!current && current.power !== "On");
-    }
-    showBackdrop("");
-  }
-  const key = [tab, runningTitle(s), all.length,
-    s.players.map((p) => p.name).join(),
-    ...shown.map((e) => `${e.g.id}\u0001${e.g.name}\u0001${e.g.square || e.g.image || ""}\u0001${ago(e.at)}`)].join("\u0002");
-  if (key === gamesKey) return;
-  gamesKey = key;
-  const cards = shown.map((e) => gameCard(e, s, false));
-  if (tab === "recent" && all.length) {
-    const more = el("button", { className: "card more" },
-      el("span", { className: "big", textContent: "All games" }),
-      el("span", { className: "muted", textContent: `${all.length} in the library` }));
-    more.setAttribute("aria-label", "All games");
-    more.onclick = () => openLayer("library");
-    more.onfocus = () => { showBackdrop(""); $("hint-a").textContent = "Open"; };
-    cards.push(more);
-  }
-  swapCards($("game-tiles"), cards);
-}
-for (const b of $("phone-tabs").children) b.onclick = () => { phoneTab = b.dataset.tab; gamesKey = ""; if (status) renderHome(status); };
-upright.addEventListener("change", () => { gamesKey = ""; if (status) renderHome(status); });
-
-// ── Library ──────────────────────────────────────────────────────────────────
-// Every game, one entry per addon on the side (the list scrolls when long).
-
-const SHOWS = ["everything", "installed", "not installed", "locked"];
-const SORTS = ["last played", "name"];
-let libSource = "xbox";
-let libShow = 0;
-let libSort = 0;
-let libFilter = "";
-let libKey = "";
-let libSideKey = "";
-
-function librarySources(s) {
-  const n = allEntries(s).length;
-  return [{ id: "all", name: "All games", count: n }, { id: "xbox", name: "Xbox", count: n, dot: true }];
-}
-
-function renderLibrary(s) {
-  const sources = librarySources(s);
-  if (!sources.find((x) => x.id === libSource)) libSource = "xbox";
-  const sideKey = libSource + "|" + sources.map((x) => `${x.id}\u0001${x.count}`).join("\u0002");
-  if (sideKey !== libSideKey) {
-    libSideKey = sideKey;
-    swapKeyed($("lib-sources"), sources.map((x) => {
-      const item = el("button", { className: "source" + (x.id === libSource ? " active" : "") },
-        x.dot ? el("span", { className: "dot plain" }) : null,
-        el("span", { className: "name", textContent: x.name }),
-        el("span", { className: "n", textContent: String(x.count) }));
-      item.dataset.key = x.id;
-      item.onclick = () => { libSource = x.id; libKey = ""; renderLibrary(status); };
-      item.onfocus = () => { if (libSource !== x.id) item.onclick(); };
-      return item;
-    }), "key");
-  }
-  const source = sources.find((x) => x.id === libSource);
-  let games = allEntries(s);
-  const total = games.length;
-  $("lib-count").textContent = `${source.id === "all" ? "All games" : source.name} · ${total} game${total === 1 ? "" : "s"} · ${total} installed`;
-  $("lib-show").textContent = `Show: ${SHOWS[libShow]}`;
-  $("lib-sort").textContent = `Sort: ${SORTS[libSort]}`;
-  if (libShow >= 2) games = [];
-  const wanted = libFilter.trim().toLowerCase();
-  if (wanted) games = games.filter((e) => e.g.name.toLowerCase().includes(wanted));
-  if (libSort === 1) games = [...games].sort((a, b) => a.g.name.localeCompare(b.g.name));
-  else if (games.some((e) => e.at)) games = [...games].sort((a, b) => b.at - a.at);
-  show($("lib-empty"), games.length === 0);
-  $("lib-empty").textContent = libShow === 2 ? "Not available yet: games you own that are not installed will show here."
-    : libShow === 3 ? "Not available yet: games whose subscription has ended will show here, locked."
-    : wanted ? `No game matches "${libFilter.trim()}". Choose the search button again to clear it.`
-    : "The console has to be on or asleep for its games to show.";
-  const key = [libSource, libShow, libSort, wanted, runningTitle(s), ...games.map((e) => `${e.g.id}\u0001${e.g.name}\u0001${e.g.square || e.g.image || ""}\u0001${ago(e.at)}`)].join("\u0002");
-  if (key === libKey) return;
-  libKey = key;
-  swapCards($("game-grid"), games.map((e) => gameCard(e, s, true)));
-}
-
-function cycleSource(step) {
-  if (!status) return;
-  const ids = librarySources(status).map((x) => x.id);
-  libSource = ids[(ids.indexOf(libSource) + step + ids.length) % ids.length];
-  libKey = "";
-  renderLibrary(status);
-}
-
-async function searchGames() {
-  const text = await ask({ title: "Search", input: { placeholder: "Name of a game", value: libFilter }, options: [{ label: "Search", value: "ok" }, { label: "Show everything", value: "clear" }, { label: "Cancel", value: null }] });
-  if (text === null) return;
-  libFilter = text === "clear" ? "" : text;
-  libKey = "";
-  if (layer() !== "library") openLayer("library", true);
-  else if (status) renderLibrary(status);
-  const first = $("game-grid").firstElementChild;
-  if (first) focusEl(first);
-}
-$("btn-search").onclick = searchGames;
-$("lib-search").onclick = searchGames;
-$("lib-show").onclick = () => { libShow = (libShow + 1) % SHOWS.length; if (status) renderLibrary(status); };
-$("lib-sort").onclick = () => { libSort = (libSort + 1) % SORTS.length; if (status) renderLibrary(status); };
-$("lib-more").onclick = () => openSettings("addons");
-
-// ── Consoles (in Settings) ───────────────────────────────────────────────────
-
-let consolesKey = "";
-let consoleDetail = null; // the console whose settings are open
-let detailKey = "";
-
-function consoleState(s, c) {
-  if (s.stream.state === "live" && s.stream.consoleId === c.id) return "Streaming";
-  return powerText(c.power) + (c.remotePlay ? "" : " · remote features are off");
-}
-
-// A row of a settings list: its name, its value, and what choosing it does.
-function line(label, value, onclick, key) {
-  const row = el("button", { className: "line", type: "button", onclick },
-    el("span", { textContent: label }), el("span", { className: "value", textContent: value }));
-  row.dataset.key = key || label;
-  return row;
-}
-const notYet = (what) => toast(`${what} is not available yet.`, true);
-
-function renderConsoles(s) {
-  const consoles = s.consoles || [];
-  if (consoleDetail && !consoles.find((c) => c.id === consoleDetail)) consoleDetail = null;
-  show($("consoles-overview"), !consoleDetail);
-  show($("console-detail"), !!consoleDetail);
-  const key = consoles.map((c) => `${c.id}\u0001${c.name}\u0001${c.type}\u0001${consoleState(s, c)}\u0001${c.power}`).join("\u0002") + "|" + (s.consoleError || "") + "|" + (s.capture ? s.capture.device : "-");
-  if (key !== consolesKey) {
-    consolesKey = key;
-    swapKeyed($("console-list"), consoles.length ? consoles.map((c) => {
-      const row = el("button", { className: "console-row" },
-        el("span", { className: "dot " + (c.power === "On" ? "on" : c.power === "ConnectedStandby" ? "standby" : "") }),
-        el("span", { className: "main" }, el("b", { textContent: c.name }), el("small", { textContent: `${c.type || "Xbox"} · Xbox Remote Play` })),
-        el("span", { className: "state", textContent: consoleState(s, c) + (s.capture ? ` · picture from ${s.capture.device ? "capture card" : "remote play"}` : "") }));
-      row.dataset.key = c.id;
-      row.onclick = () => openConsole(c.id);
-      return row;
-    }) : [el("p", { className: "pane-note", textContent: s.consoleError || "No consoles found on this Microsoft account. Turn on remote features on your Xbox, then choose Add a console." })], "key");
-  }
-  if (consoleDetail) renderConsoleDetail(s, consoles.find((c) => c.id === consoleDetail));
-}
-
-function openConsole(id) {
-  consoleDetail = id;
-  detailKey = "";
-  if (status) renderConsoles(status);
-  focusEl($("console-rows").querySelector("button"));
-}
-function closeConsole() {
-  const id = consoleDetail;
-  consoleDetail = null;
-  if (status) renderConsoles(status);
-  focusEl([...$("console-list").children].find((r) => r.dataset.key === id) || $("console-list").firstElementChild);
-}
-$("console-back").onclick = closeConsole;
-
-function sendCapture(change) {
-  const c = (status && status.capture) || {};
-  const next = { device: c.device || null, audio: c.audioChoice || null, sharp: !!c.sharp, ...change };
-  if (!next.device) next.audio = null;
-  send({ t: "adminCapture", device: next.device, audio: next.audio, sharp: next.sharp });
-}
-
-// One press of the Xbox button, sent on to the console.
-function sendGuide() {
-  const local = sent.keys().next().value ?? 0;
-  const tap = (buttons) => send({ t: "pad", local, buttons, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0 });
-  tap(BTN.nexus);
-  setTimeout(() => tap(0), 150);
-}
-
-function renderConsoleDetail(s, c) {
-  const cap = s.capture;
-  const me = s.you && s.you.profile;
-  const mayHome = !me || me.xboxHome;
-  const live = s.stream.state === "live";
-  const liveHere = live && s.stream.consoleId === c.id;
-  const key = JSON.stringify([c, cap, mayHome, live, liveHere, s.admin && s.admin.profiles.map((p) => [p.admin, p.xboxHome])]);
-  $("console-title").textContent = c.name;
-  if (key === detailKey) return;
-  detailKey = key;
-  const rows = [];
-  rows.push(line("Status", `${c.type || "Xbox"} · ${liveHere ? "Streaming" : powerText(c.power)} · ${c.remotePlay ? "remote play ready" : "remote features are off"}`, async () => {
-    const options = [];
-    if (c.id !== selected) options.push({ label: "Show this console on Home", value: "use" });
-    if (c.power !== "On" && !liveHere) options.push({ label: `Wake ${c.name}`, value: "wake" });
-    if (live) options.push({ label: "End the stream for everyone", value: "stop", danger: true });
-    options.push({ label: "Look for consoles and games again", value: "refresh" }, { label: "Close", value: null });
-    const picked = await ask({ title: c.name, options });
-    if (picked === "use") chooseConsole(c.id);
-    else if (picked === "wake") { send({ t: "wake", id: c.id }); toast("Asked the console to wake up.", true); }
-    else if (picked === "stop") send({ t: "stop" });
-    else if (picked === "refresh") { send({ t: "refresh" }); toast("Looking for consoles and games…", true); }
-  }));
-  if (cap) {
-    const device = cap.devices.find((d) => d.path === cap.device);
-    rows.push(line("Picture from", cap.device ? `Capture card: ${device ? device.name : cap.device}${cap.active && cap.input ? " · " + cap.input : ""}` : "Xbox remote play", async () => {
-      const picked = await ask({ title: "Picture from", text: cap.devices.length ? "" : "No capture card found. See the note under the list.", options: [
-        { label: "Xbox remote play", value: "" },
-        ...cap.devices.map((d) => ({ label: `Capture card: ${d.name}`, note: d.reachable ? d.path : "not reachable yet", value: d.path })),
-        { label: "Cancel", value: null }] });
-      // Picking a card takes its sound too, unless chosen otherwise.
-      if (picked !== null) sendCapture({ device: picked || null, audio: picked ? (cap.audioChoice || "auto") : null });
-    }));
-    const sound = !cap.device || !cap.audioChoice ? "Xbox remote play" : cap.audioChoice === "auto" ? "The capture card" : `Sound card: ${(cap.audio.find((a) => a.id === cap.audioChoice) || { name: cap.audioChoice }).name}`;
-    rows.push(line("Sound from", sound, async () => {
-      if (!cap.device) return toast("Sound comes from Xbox remote play. Choose a capture card for the picture first.", true);
-      const picked = await ask({ title: "Sound from", options: [
-        { label: "Xbox remote play", value: "" }, { label: "The capture card", note: "found automatically", value: "auto" },
-        ...cap.audio.map((a) => ({ label: `Sound card: ${a.name}`, value: a.id })), { label: "Cancel", value: null }] });
-      if (picked !== null) sendCapture({ audio: picked || null });
-    }));
-    rows.push(line("Capture frame rate", cap.sharp ? "30 fps, sharper (up to 4K)" : "60 fps, smoother", () => {
-      if (!cap.device) return toast("Only used with a capture card.", true);
-      sendCapture({ sharp: !cap.sharp });
-    }));
-  }
-  rows.push(line("Open Xbox Home", "Installing games, updates, Xbox settings", () => {
-    if (!mayHome) return toast("Your profile may not open Xbox Home.", true);
-    if (live && !liveHere) return toast(`${s.stream.consoleName} is streaming now. End that stream first.`, true);
-    chooseConsole(c.id);
-    play();
-  }));
-  rows.push(line("Open the Xbox guide", "Achievements, friends and parties", () => {
-    if (!mayHome) return toast("Your profile may not press the Xbox button.", true);
-    if (!liveHere) return toast("Start a game or open Xbox Home first. In a game, hold the Xbox button for a second.", true);
-    sendGuide();
-    wantWatch = true;
-    onStatus(status);
-  }));
-  if (s.admin) {
-    const may = s.admin.profiles.filter((p) => p.xboxHome);
-    const who = may.length === s.admin.profiles.length ? "Everyone" : may.every((p) => p.admin) ? "Admins only" : `${may.length} profile${may.length === 1 ? "" : "s"}`;
-    rows.push(line("Who may open Xbox Home", who, () => { showSection("people"); focusEl(firstFocus($("profile-list"))); }));
-  }
-  rows.push(line("Xbox button in a game", "Opens the ZeroPlay menu", () => toast("The Xbox button opens ZeroPlay's menu. Hold it for a second to send it on to the Xbox.", true)));
-  swapKeyed($("console-rows"), rows, "key");
-  const notes = [];
-  if (cap) {
-    if (cap.device && !cap.active && !cap.gpu) notes.push("No graphics chip visible to ZeroPlay, so the processor encodes (uses more of it).");
-    if (cap.note) notes.push(cap.note);
-    if (cap.active && cap.input) notes.push(`The card sends ${cap.input}. Right now: ${cap.fps ?? 0} frames a second.`);
-    notes.push("The picture and sound source is shared by every console for now.");
-  }
-  $("cap-note").textContent = notes.join(" ");
-  show($("cap-help"), !!cap && !s.thisDevice && (cap.devices.length === 0 || cap.devices.some((d) => !d.reachable)));
-}
-
-$("btn-add-console").onclick = async () => {
-  const picked = await ask({ title: "Add a console", text: "Xbox consoles on the signed-in Microsoft account show up by themselves once remote features are on (Settings › Devices & connections › Remote features). Other consoles come with their addon.",
-    options: [{ label: "Look for consoles now", value: "refresh" }, { label: "Addons", value: "addons" }, { label: "Close", value: null }] });
-  if (picked === "refresh") { send({ t: "refresh" }); toast("Looking for consoles and games…", true); }
-  else if (picked === "addons") showSection("addons");
-};
-
-function chooseConsole(id) {
-  selected = id;
-  gamesKey = "";
-  if (status) renderHome(status);
-}
-
-// ── Servers (in Settings) ────────────────────────────────────────────────────
-
-let serversKey = "";
-function renderServers(s) {
-  const p = s.playit || { state: "off" };
-  const outside = p.state === "running" ? "On" : p.state === "claiming" ? "Linking…" : "Off";
-  const n = (s.consoles || []).length;
-  const key = JSON.stringify([s.thisDevice, outside, n, remoteOpen]);
-  show($("remote"), remoteOpen);
-  if (key === serversKey) return;
-  serversKey = key;
-  const what = s.thisDevice ? "this device" : "this server";
-  const main = el("button", { className: "console-row", type: "button", onclick: () => toast(s.thisDevice ? "This is the server built into the app. It is the one in use." : "This is the server in use.", true) },
-    el("span", { className: "dot on" }),
-    el("span", { className: "main" },
-      el("b", { textContent: s.thisDevice ? "This device" : "This server" }),
-      el("small", { textContent: s.thisDevice ? "Built into the app · starts with it" : `Runs at home · ${location.host}` })),
-    el("span", { className: "tag", textContent: "Connected" }),
-    el("span", { className: "state", textContent: `${n} console${n === 1 ? "" : "s"} · 1 addon` }));
-  main.dataset.key = "main";
-  const lan = line(`Open ${what} on the home network`, s.thisDevice ? "Off" : "On", () => {
-    if (s.thisDevice) notYet("Opening this device on the home network");
-    else toast("This server is open on the home network. That is how it is reached.", true);
-  }, "lan");
-  const out = line(`Open ${what} to outside with playit.gg`, outside, () => {
-    remoteOpen = !remoteOpen;
-    renderServers(status);
-    if (remoteOpen) $("remote").scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, "out");
-  lan.classList.add("sub");
-  out.classList.add("sub");
-  swapKeyed($("server-list"), [main, lan, out], "key");
-}
-$("btn-add-server").onclick = () => notYet("Adding other servers");
-
-// ── Addons ───────────────────────────────────────────────────────────────────
-
-let addonsKey = "";
-function renderAddons(s) {
-  const key = String(!!s.admin);
-  if (key === addonsKey) return;
-  addonsKey = key;
-  const row = (name, about, state, on, onclick) => {
-    const b = el("button", { className: "console-row", type: "button", onclick },
-      el("span", { className: "dot " + (on ? "on" : "") }),
-      el("span", { className: "main" }, el("b", { textContent: name }), el("small", { textContent: about })),
-      el("span", { className: "state", textContent: state }));
-    b.dataset.key = name;
-    return b;
-  };
-  swapKeyed($("addon-list"), [
-    row("Xbox Remote Play", "Play your own Xbox. Up to 4 players, game library, wake from sleep.", "Installed", true, async () => {
-      const options = [{ label: "Set up consoles", value: "consoles" }];
-      if (s.admin) options.push({ label: "Sign out of the Microsoft account", value: "signout", danger: true });
-      options.push({ label: "Close", value: null });
-      const picked = await ask({ title: "Xbox Remote Play", text: "Built in. It uses the Microsoft account ZeroPlay is signed in with.", options });
-      if (picked === "consoles") { showSection("consoles"); focusEl(firstFocus($("console-list")) || $("btn-add-console")); }
-      else if (picked === "signout" && await confirmAsk("Sign out of Microsoft?", "Nobody can play through this ZeroPlay until it is signed in again.", "Sign out", true)) send({ t: "logout" });
-    }),
-    row("PlayStation Remote Play", "Play your own PS4 or PS5. Linked once with a PIN from the console.", "Not available yet", false, () => notYet("The PlayStation Remote Play addon")),
-    row("GeForce NOW", "Cloud games from your own GeForce NOW account. Works without a server.", "Not available yet", false, () => notYet("The GeForce NOW addon")),
-  ], "key");
-}
-$("addon-link").onclick = () => notYet("Adding an addon from a link");
-
-// ── Who is playing ───────────────────────────────────────────────────────────
-
-function renderWho(s) {
-  const me = s.you && s.you.profile;
-  const people = [...(s.people || [])].sort((a, b) => (me && a.id === me.id ? -1 : me && b.id === me.id ? 1 : 0));
-  const slotOf = (name) => (s.players.find((p) => p.name === name) || {}).slot;
-  const items = people.map((p) => {
-    const slot = slotOf(p.name);
-    const mine = !!me && p.id === me.id;
-    const sub = [p.admin ? "Admin" : "", slot ? `${p.admin ? "p" : "P"}layer ${slot}` : "", mine && !slot && !p.admin ? "You" : ""].filter(Boolean).join(" · ") || "Profile";
-    const item = el("button", { className: "who-item" + (mine ? " me" : "") },
-      el("span", { className: "face", textContent: initial(p.name) }),
-      el("span", { className: "name", textContent: p.name }), el("span", { className: "sub", textContent: sub }));
-    item.dataset.key = p.id;
-    item.onclick = async () => {
-      if (mine) return closeLayer();
-      if (await confirmAsk(`Switch to ${p.name}?`, `${me ? me.name : "You"} will be logged out on this device, and ${p.name} logs in.`, `Log in as ${p.name}`)) {
-        try { localStorage.setItem("zp-login-name", p.name); } catch {}
-        logOut();
-      }
-    };
-    return item;
-  });
-  const guest = el("button", { className: "who-item add" },
-    el("span", { className: "face", textContent: "+" }), el("span", { className: "name", textContent: "Guest" }), el("span", { className: "sub", textContent: "Asks an admin first" }));
-  guest.dataset.key = "+";
-  guest.onclick = () => notYet("Playing as a guest");
-  swapKeyed($("who-list"), [...items, guest], "key");
-}
-
-function addProfile() {
-  if (!status || !status.admin) return toast("Only an admin can add a profile.", true);
-  openSettings("people");
-  focusEl($("add-name"));
-}
-
-function launchGame(g, consoleId) {
-  if (!status) return;
-  const target = consoleId || selected;
-  if (!target) return;
-  selected = target;
-  wantWatch = true;
-  lastLaunched = { game: g, at: Date.now() };
-  send({ t: "launch", console: target, game: g.id });
-  if (status.stream.state === "live") onStatus(status);
-}
-
-function playerChips(s) {
-  const turns = s.turns || {};
-  const chips = s.players.map((p) => {
-    const chip = el("div", { className: "player" }, el("span", { className: `badge p${p.slot}`, textContent: `P${p.slot}` }),
-      p.name + (p.you && turns.enabled && turns.inControl && turns.secondsLeft != null ? ` · turn ends ${clock(turnLeft())}` : ""));
-    return chip;
-  });
-  if (s.watching.length) chips.push(el("div", { className: "player plain", textContent: `${s.watching.length} watching` }));
-  return chips;
-}
-
-// ── Buttons ──────────────────────────────────────────────────────────────────
-
-$("btn-login").onclick = () => send({ t: "login" });
-const wakeConsole = () => { if (selected) { send({ t: "wake", id: selected }); toast("Asked the console to wake up.", true); } };
-$("btn-wake").onclick = wakeConsole;
-$("btn-cancel").onclick = () => send({ t: "stop" });
-$("btn-library").onclick = () => openLayer("library");
-$("btn-players").onclick = () => openLayer("who");
-$("btn-recordings").onclick = () => toast("Recordings are saved to this device's downloads when you stop recording. A list of them here is not available yet.", true);
-$("btn-profiles").onclick = () => openLayer("settings");
-
-// The console at the top: pick which one Home shows.
-$("btn-console").onclick = async () => {
-  const consoles = (status && status.consoles) || [];
-  if (!consoles.length) return toast((status && status.consoleError) || "No consoles found. Turn on remote features on your Xbox.", true);
-  const picked = await ask({
-    title: "Console",
-    options: [...consoles.map((c) => ({ label: c.name, note: consoleState(status, c), value: c.id })), { label: "Close", value: null }],
-  });
-  if (picked) chooseConsole(picked);
-};
-
-async function closeGame() {
-  if (!status || status.stream.state !== "live") return toast("No game is running through ZeroPlay.", true);
-  const yes = await confirmAsk("Close the game?", "This ends the stream for everyone. Closing the game on the Xbox itself is not available yet, so it keeps running there.", "End the stream", true);
-  if (yes) { wantWatch = false; send({ t: "stop" }); }
-}
-
-$("btn-power").onclick = async () => {
-  if (!status) return;
-  const current = (status.consoles || []).find((c) => c.id === selected);
-  const live = status.stream.state === "live";
-  const options = [];
-  if (live) options.push({ label: "Join the stream", value: "join" }, { label: "End the stream for everyone", value: "stop", danger: true });
-  else if (current && current.power !== "On") options.push({ label: `Wake ${current.name}`, value: "wake" });
-  options.push({ label: "Log out", value: "logout" }, { label: "Close", value: null });
-  const picked = await ask({ title: "Power", options });
-  if (picked === "join") play();
-  else if (picked === "stop") send({ t: "stop" });
-  else if (picked === "wake") wakeConsole();
-  else if (picked === "logout") logOut();
-};
-
-async function homeOptions() {
-  const options = [{ label: "Look for consoles and games again", value: "refresh" }, { label: "Choose console", value: "console" }];
-  if (document.fullscreenEnabled) options.push({ label: document.fullscreenElement ? "Leave full screen" : "Full screen", value: "full" });
-  options.push({ label: "Log out", value: "logout" }, { label: "Close", value: null });
-  const picked = await ask({ title: "Options", options });
-  if (picked === "refresh") { send({ t: "refresh" }); toast("Looking for consoles and games…", true); }
-  else if (picked === "console") $("btn-console").click();
-  else if (picked === "full") toggleFullscreen();
-  else if (picked === "logout") logOut();
-}
-
-function toggleFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else document.documentElement.requestFullscreen().catch(() => {});
-}
-
-async function logOut() {
-  await fetch("/api/logout", { method: "POST" }).catch(() => {});
-  if (ws) ws.close();
-}
-
-function play() {
-  if (!status || !selected) return;
-  wantWatch = true;
-  if (status.stream.state === "live") onStatus(status);
-  else send({ t: "start", id: selected });
-}
-
-// The hint bar: every hint is also a button, for a mouse or a finger.
-function runHint(action) {
-  switch (action) {
-    case "ok": case "menu-ok": {
-      if (menuOpen && document.getElementById("dialog").classList.contains("hidden")) { const item = menuItems()[menuIndex]; if (item) item.click(); }
-      else activate(document.activeElement);
-      break;
-    }
-    case "back": goBack(); break;
-    case "menu-back": closeMenu(); break;
-    case "close-game": closeGame(); break;
-    case "players": openLayer("who"); break;
-    case "options": homeOptions(); break;
-    case "install": notYet("Installing a game on the Xbox from here"); break;
-    case "prev-section": stepSection(-1); break;
-    case "next-section": stepSection(1); break;
-    case "prev-source": cycleSource(-1); break;
-    case "next-source": cycleSource(1); break;
-    case "add-profile": addProfile(); break;
-    case "reset-binds": resetControls(); break;
-    case "prev-pad": stepControlsTab(-1); break;
-    case "next-pad": stepControlsTab(1); break;
-  }
-}
-document.addEventListener("mousedown", (event) => { if (event.target.closest && event.target.closest(".hint[data-hint]")) event.preventDefault(); });
-document.addEventListener("click", (event) => {
-  const hint = event.target.closest && event.target.closest(".hint[data-hint]");
-  if (hint && hint.dataset.hint) runHint(hint.dataset.hint);
-});
-
-// A controller button that a hint on this screen names (X, Y, ≡, LB, RB).
-function pressHint(glyph) {
-  const root = menuOpen ? $("menu") : scopeRoot();
-  if (!root || root === $("dialog")) return false;
-  if (root === $("library") && (glyph === "LB" || glyph === "RB")) { cycleSource(glyph === "LB" ? -1 : 1); return true; }
-  for (const hint of root.querySelectorAll(".hint[data-hint]")) {
-    const g = hint.querySelector(".glyph");
-    if (g && g.textContent === glyph && hint.getClientRects().length) { runHint(hint.dataset.hint); return true; }
-  }
-  return false;
-}
 
 // ── Video ────────────────────────────────────────────────────────────────────
 
@@ -1477,116 +797,8 @@ function currentQuality() {
   return q.current || q.setting || "max";
 }
 
-const QUALITY_SHORT = { max: "Max", high: "High", medium: "Medium", low: "Low" };
-let watchSince = 0; // when this device joined the stream
 
-function stepQuality(step) {
-  const allowed = allowedQualities();
-  // "Max" is first in the list, so right (better) is one step back.
-  const i = allowed.indexOf(currentQuality());
-  const pick = allowed[Math.max(0, Math.min(allowed.length - 1, (i < 0 ? 0 : i) - step))];
-  if (!pick || pick === currentQuality()) return;
-  send({ t: "quality", quality: pick });
-  toast(`Picture quality: ${QUALITY_NAMES[pick]}. The picture comes back in a few seconds.`, true);
-}
 
-$("m-quality").onclick = async () => {
-  const now = currentQuality();
-  const options = allowedQualities().map((q) => ({ label: QUALITY_NAMES[q], note: q === now ? "Now" : "", value: q }));
-  options.push({ label: "Show stats while playing", note: statsOn ? "On" : "Off", value: "stats" });
-  if (document.fullscreenEnabled && !window.matchMedia("(display-mode: standalone)").matches) options.push({ label: document.fullscreenElement ? "Leave full screen" : "Full screen", value: "full" });
-  options.push({ label: "Close", value: null });
-  const picked = await ask({ title: "Picture quality", text: "One setting for everyone playing. Changing it restarts the picture for a few seconds.", options });
-  if (picked === "stats") { statsOn = !statsOn; localStorage.setItem("zp-stats", statsOn ? "on" : "off"); }
-  else if (picked === "full") toggleFullscreen();
-  else if (picked && picked !== now) {
-    send({ t: "quality", quality: picked });
-    toast(`Picture quality: ${QUALITY_NAMES[picked]}. The picture comes back in a few seconds.`, true);
-  }
-  renderMenu();
-};
-
-const menuValue = (id, text) => { $(id).querySelector(".value").textContent = text; };
-
-function controlsName() {
-  const pad = readPads()[0];
-  if (!pad) return "Keyboard and mouse";
-  return padName(pad.id);
-}
-
-function renderMenu() {
-  if (!status) return;
-  $("menu-title").textContent = status.stream.title || status.stream.consoleName || "Xbox";
-  $("menu-chips").replaceChildren(...playerChips(status));
-  if (!watchSince) watchSince = Date.now();
-  const minutes = Math.floor((Date.now() - watchSince) / 60000);
-  $("menu-players").textContent = `${status.stream.consoleName || "Xbox"} · playing for ${minutes < 1 ? "under a minute" : minutes === 1 ? "1 minute" : minutes + " minutes"}`;
-  const turns = status.turns || {};
-  const turnText = !turns.enabled || !turns.optedIn ? ""
-    : turns.inControl ? (turns.secondsLeft != null ? `Your turn: ${clock(turnLeft())} left` : "Your turn (nobody waiting)")
-    : turns.waiting ? `In line: number ${turns.waiting}` : "";
-  show($("menu-turn"), !!turnText);
-  $("menu-turn").textContent = turnText;
-  const n = status.players.length;
-  menuValue("m-players", `${n} playing`);
-  menuValue("m-volume", `◀ ${muted ? "Muted" : volume + "%"} ▶`);
-  menuValue("m-quality", `◀ ${QUALITY_SHORT[currentQuality()] || currentQuality()} ▶`);
-  menuValue("m-controls", controlsName());
-  menuValue("m-record", recorder ? clock(recordSeconds()) : "Off");
-  show($("stats"), statsOn && !menuOpen);
-  const items = menuItems();
-  if (menuIndex >= items.length) menuIndex = items.length - 1;
-  items.forEach((el, i) => el.classList.toggle("active", i === menuIndex));
-  // Keep the selected item in view when moving with a controller.
-  if (menuOpen && items[menuIndex]) items[menuIndex].scrollIntoView({ block: "nearest" });
-}
-
-function openMenu() {
-  if (document.pointerLockElement) document.exitPointerLock();
-  menuOpen = true;
-  menuIndex = 0;
-  releaseAll();
-  show($("menu"), true);
-  renderMenu();
-}
-
-function closeMenu() {
-  menuOpen = false;
-  show($("menu"), false);
-  renderMenu();
-}
-
-menuItems().forEach((item, i) => item.addEventListener("pointerenter", () => { if (menuOpen) { menuIndex = i; renderMenu(); } }));
-$("m-resume").onclick = closeMenu;
-$("m-players").onclick = async () => {
-  const turns = (status && status.turns) || {};
-  const options = [];
-  if (turns.enabled) options.push({ label: "Take turns", note: turns.optedIn ? "On" : "Off", value: "turns" });
-  if (turns.enabled && turns.inControl && turns.secondsLeft != null && !turns.askedForTime) options.push({ label: "Ask for more time", value: "time" });
-  options.push({ label: "Each controller here is its own player", note: separatePlayers ? "On" : "Off", value: "separate" }, { label: "Close", value: null });
-  const names = status.players.map((p) => `P${p.slot} ${p.name}`).join(", ");
-  const picked = await ask({ title: "Players and turns", text: `${names || "Nobody is playing yet"}${status.watching.length ? ` · ${status.watching.length} watching` : ""}${turns.enabled ? "" : " · An admin can turn on turns in Settings."}`, options });
-  if (picked === "turns") send({ t: "turns", on: !turns.optedIn });
-  else if (picked === "time") send({ t: "requestTime" });
-  else if (picked === "separate") toggleSeparate();
-};
-function toggleSeparate() {
-  separatePlayers = !separatePlayers;
-  localStorage.setItem("zp-separate", separatePlayers ? "on" : "off");
-  unplugAll();
-  mergedWasActive = false;
-  controlsKey = "";
-  renderControls();
-}
-$("m-volume").onclick = () => { muted = !muted; applyAudio(); renderMenu(); };
-$("m-record").onclick = () => { if (recorder) stopRecording(); else startRecording(); renderMenu(); };
-$("m-home").onclick = () => { closeMenu(); wantWatch = false; stopWatching(); onStatus(status); };
-$("m-end").onclick = async () => {
-  const yes = await confirmAsk("Close the game?", "This ends the stream for everyone. Closing the game on the Xbox itself is not available yet, so it keeps running there.", "End the stream", true);
-  if (yes) { closeMenu(); wantWatch = false; send({ t: "stop" }); }
-};
-// Three fingers on the picture open the menu on a touch screen.
-$("stream").addEventListener("touchstart", (event) => { if (event.touches.length === 3 && !menuOpen) { event.preventDefault(); openMenu(); } }, { passive: false });
 
 
 // ── Controllers ──────────────────────────────────────────────────────────────
@@ -1695,201 +907,8 @@ function resetButtons(padId) {
   localStorage.setItem("zp-binds", JSON.stringify(binds));
 }
 
-let controlsOpen = false;
-let controlsTab = null; // a controller's id, "kbm" or "touch"
-let controlsKey = "";
-let capture = null; // { target, padId, baseline: Set, until }
 
-// Sticks, triggers and rumble: saved on this device, for every controller.
-const sticks = { swap: false, deadL: 8, deadR: 8, invertRY: false, deadT: 0, rumble: true, ...loadJson("zp-sticks", {}) };
-const saveSticks = () => { localStorage.setItem("zp-sticks", JSON.stringify(sticks)); controlsKey = ""; renderControls(); };
 
-const padName = (id) => {
-  const short = id.replace(/\s*\(.*$/, "").trim();
-  if (/dualsense/i.test(id)) return "DualSense";
-  if (/dualshock|wireless controller/i.test(id)) return "PlayStation controller";
-  if (/xbox|xinput/i.test(id)) return "Xbox controller";
-  return short.slice(0, 28) || "Controller";
-};
-
-function openControls() {
-  if (menuOpen) closeMenu();
-  if (document.pointerLockElement) document.exitPointerLock();
-  releaseAll();
-  controlsOpen = true;
-  controlsTab = null;
-  controlsKey = "";
-  controlsReturn = document.activeElement;
-  show($("controls"), true);
-  renderControls();
-  focusEl(firstFocus($("controls-binds")) || firstFocus($("controls")));
-}
-let controlsReturn = null;
-
-function closeControls() {
-  controlsOpen = false;
-  capture = null;
-  show($("controls"), false);
-  if (controlsReturn && controlsReturn.isConnected && controlsReturn.getClientRects().length) controlsReturn.focus({ preventScroll: true });
-  else ensureFocus();
-  controlsReturn = null;
-}
-
-function controlsTabs() {
-  const ids = [...new Set(readPads().map((p) => p.id))];
-  return [...ids.map((id) => ({ id, name: padName(id) })), { id: "kbm", name: "Keyboard and mouse" }, { id: "touch", name: "Touch" }];
-}
-function stepControlsTab(step) {
-  const ids = controlsTabs().map((t) => t.id);
-  controlsTab = ids[(ids.indexOf(controlsTab) + step + ids.length) % ids.length];
-  controlsKey = "";
-  renderControls();
-}
-function resetControls() {
-  if (controlsTab && controlsTab !== "kbm" && controlsTab !== "touch") { resetButtons(controlsTab); toast("Buttons are back to default.", true); }
-  else toast("Nothing to reset here.", true);
-  controlsKey = "";
-  renderControls();
-}
-
-// A row whose value steps with left and right (and with A).
-function stepper(label, value, change, key) {
-  const row = line(label, `◀ ${value} ▶`, () => change(1, true), key);
-  row.adjust = (step) => change(step, false);
-  return row;
-}
-const KEY_ROWS = [["Left stick", "W A S D"], ["Right stick", "The mouse, or I J K L"], ["A", "Space"], ["B", "B or Backspace"], ["X", "X"], ["Y", "Y"],
-  ["LB / RB", "Q / E, or the wheel"], ["LT / RT", "Z / C, or right / left click"], ["View / Menu", "Tab / Enter"], ["Stick presses", "F / G, or middle click"], ["D-pad", "Arrow keys"]];
-
-function renderControls() {
-  if (!controlsOpen) return;
-  const pads = readPads();
-  const tabs = controlsTabs();
-  if (!tabs.find((t) => t.id === controlsTab)) controlsTab = tabs[0].id;
-  const pad = pads.find((p) => p.id === controlsTab);
-  show($("capture"), !!capture);
-  if (capture) $("capture").textContent = `Press the button for ${TARGET_NAMES[capture.target]}… (Esc cancels)`;
-  show($("g-note"), !!gyroNote);
-  $("g-note").textContent = gyroNote;
-  const count = pad ? (pad.buttons || []).length : 0;
-  const key = JSON.stringify([tabs, controlsTab, count, binds[controlsTab], sticks, gyro, capture && capture.target, separatePlayers, mouseSens, status && myName(status)]);
-  if (key === controlsKey) return;
-  controlsKey = key;
-
-  swapKeyed($("controls-pads"), tabs.map((t) => {
-    const b = el("button", { textContent: t.name, className: t.id === controlsTab ? "active" : "" });
-    b.dataset.key = t.id;
-    b.onclick = () => { controlsTab = t.id; controlsKey = ""; renderControls(); };
-    return b;
-  }), "key");
-
-  const physicalFor = (target) => {
-    const found = [];
-    for (let i = 0; i < Math.max(count, TARGETS.length); i++) if (targetOf(controlsTab, i) === target) found.push(physicalName(i));
-    return found.length ? found.join(", ") : "Not set";
-  };
-  let rows;
-  if (pad) {
-    rows = TARGETS.map((t) => {
-      const waiting = capture && capture.target === t;
-      const row = line(TARGET_NAMES[t], waiting ? "Press a button…" : physicalFor(t), () => startCapture(t), t);
-      if (waiting) row.classList.add("waiting");
-      return row;
-    });
-  } else if (controlsTab === "kbm") {
-    rows = KEY_ROWS.map(([name, keys]) => line(name, keys, () => toast("Changing keys is not available yet.", true), name));
-  } else {
-    rows = [line("Touch controls", "Not available yet", () => notYet("Playing with touch controls"), "touch")];
-  }
-  swapKeyed($("controls-binds"), rows, "key");
-
-  const pct = (name, max) => (step, wrap) => {
-    let v = sticks[name] + step * 2;
-    if (v > max) v = wrap ? 0 : max;
-    if (v < 0) v = 0;
-    sticks[name] = v;
-    saveSticks();
-  };
-  const toggle = (name) => () => { sticks[name] = !sticks[name]; saveSticks(); };
-  const onOff = (v) => (v ? "On" : "Off");
-  const stickRows = [
-    line("Swap the sticks", onOff(sticks.swap), toggle("swap"), "swap"),
-    stepper("Left stick dead zone", `${sticks.deadL}%`, pct("deadL", 40), "deadL"),
-    stepper("Right stick dead zone", `${sticks.deadR}%`, pct("deadR", 40), "deadR"),
-    line("Invert right stick up/down", onOff(sticks.invertRY), toggle("invertRY"), "invertRY"),
-    stepper("Trigger dead zone", `${sticks.deadT}%`, pct("deadT", 40), "deadT"),
-    line("Rumble", onOff(sticks.rumble), toggle("rumble"), "rumble"),
-  ];
-  if (controlsTab === "kbm") {
-    stickRows.push(stepper("Mouse sensitivity", String(mouseSens), (step, wrap) => {
-      let i = SENSITIVITIES.indexOf(mouseSens) + step;
-      if (i >= SENSITIVITIES.length) i = wrap ? 0 : SENSITIVITIES.length - 1;
-      mouseSens = SENSITIVITIES[Math.max(0, i)];
-      localStorage.setItem("zp-mouse-sens", String(mouseSens));
-      controlsKey = "";
-      renderControls();
-    }, "mouse"));
-  }
-  swapKeyed($("controls-sticks"), stickRows, "key");
-
-  swapKeyed($("controls-gyro"), [
-    line("Gyro", onOff(gyro.on), () => setGyro(!gyro.on), "on"),
-    line("Moves", gyro.stick === "left" ? "Left stick" : "Right stick", () => { gyro.stick = gyro.stick === "left" ? "right" : "left"; saveGyro(); renderControls(); }, "stick"),
-    line("Only while holding", gyro.hold ? "LT" : "Always on", () => { gyro.hold = !gyro.hold; saveGyro(); renderControls(); }, "hold"),
-    stepper("Sensitivity", String(gyro.sens), (step, wrap) => changeGyroSens(wrap && GYRO_SENS.indexOf(gyro.sens) >= GYRO_SENS.length - 1 ? -(GYRO_SENS.length - 1) : step), "sens"),
-    line("Invert left/right", onOff(gyro.invX), () => { gyro.invX = !gyro.invX; saveGyro(); renderControls(); }, "invx"),
-    line("Invert up/down", onOff(gyro.invY), () => { gyro.invY = !gyro.invY; saveGyro(); renderControls(); }, "invy"),
-  ], "key");
-
-  swapKeyed($("controls-scope"), [
-    line("This profile, every device", "On this device for now", () => toast("Controls are saved on this device for now. Saving them with the profile is not available yet.", true), "profile"),
-    line("Different for this game", "Not available yet", () => notYet("Different controls per game"), "game"),
-    line("Each controller here is its own player", onOff(separatePlayers), toggleSeparate, "separate"),
-  ], "key");
-}
-
-function rawPressed(pad) {
-  const down = new Set();
-  (pad.buttons || []).forEach((b, i) => { if (buttonDown(b)) down.add(i); });
-  return down;
-}
-
-function startCapture(target) {
-  const pad = readPads().find((p) => p.id === controlsTab);
-  if (!pad) return;
-  capture = { target, padId: controlsTab, baseline: rawPressed(pad), until: performance.now() + 6000 };
-  renderControls();
-}
-
-// Waits for a button that was not already held when picking started.
-function runCapture() {
-  const pad = readPads().find((p) => p.id === capture.padId);
-  if (!pad || performance.now() > capture.until) { capture = null; renderControls(); return; }
-  const down = rawPressed(pad);
-  for (const i of [...capture.baseline]) if (!down.has(i)) capture.baseline.delete(i);
-  for (const i of down) {
-    if (!capture.baseline.has(i)) {
-      bindButton(capture.padId, capture.target, i, (pad.buttons || []).length);
-      capture = null;
-      // Do not let this press also click the item under the cursor.
-      prevButtons.set(pad.index, 0xffff);
-      renderControls();
-      return;
-    }
-  }
-}
-
-$("btn-controls").onclick = openControls;
-// Controllers plugged in or out while the panel is open.
-setInterval(() => { if (controlsOpen && !capture) renderControls(); }, 1000);
-window.addEventListener("keydown", (event) => {
-  if (!controlsOpen || event.code !== "Escape") return;
-  if (!$("dialog").classList.contains("hidden")) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  if (capture) { capture = null; renderControls(); } else closeControls();
-}, true);
-$("m-controls").onclick = openControls;
 
 
 // Gyro: this device's motion sensor (a phone or tablet held with a clip-on
@@ -1985,7 +1004,85 @@ const knownPads = new Map();
 window.addEventListener("gamepadconnected", (e) => { if (e.gamepad) knownPads.set(e.gamepad.index, e.gamepad); });
 window.addEventListener("gamepaddisconnected", (e) => { if (e.gamepad) knownPads.delete(e.gamepad.index); });
 
+// ── Controllers read by the app ─────────────────────────────────────────────
+// The Windows and Linux app reads controllers itself (a browser cannot see a
+// Steam Controller without Steam) and sends each one here as an Xbox
+// controller. They are then used in place of the browser's own list.
+
+let host = { app: false }; // what the app around the server offers; nothing in a browser
+let nativePads = null; // slot → controller, once the app reads controllers
+let nativeSocket = null;
+// The Xbox button bits the app sends, in the order of a browser's "standard" controller.
+const NATIVE_BITS = [16, 32, 64, 128, 4096, 8192, 0, 0, 8, 4, 16384, 32768, 256, 512, 1024, 2048, 2];
+function nativeButtons(frame) {
+  const bits = frame ? frame.buttons : 0;
+  const list = NATIVE_BITS.map((bit) => { const on = !!(bits & bit); return { pressed: on, touched: on, value: on ? 1 : 0 }; });
+  const trigger = (v) => ({ pressed: v > 0.5, touched: v > 0, value: v });
+  list[6] = trigger(frame ? frame.left_trigger : 0);
+  list[7] = trigger(frame ? frame.right_trigger : 0);
+  return list;
+}
+function nativePad(slot, info) {
+  return {
+    index: slot, id: info.name, kind: info.kind, mapping: "standard", connected: true, native: true,
+    buttons: nativeButtons(null), axes: [0, 0, 0, 0],
+    vibrationActuator: { playEffect(_type, e) {
+      if (nativeSocket && nativeSocket.readyState === 1) nativeSocket.send(JSON.stringify({ t: "rumble", slot, strong: e.strongMagnitude || 0, weak: e.weakMagnitude || 0, ms: e.duration || 0 }));
+      return Promise.resolve();
+    } },
+  };
+}
+function onNativePads(message) {
+  if (message.type === "list") {
+    const next = new Map();
+    for (const info of message.pads) {
+      if (info.slot === null || info.slot === undefined || info.ignored) continue;
+      const old = nativePads && nativePads.get(info.slot);
+      const pad = nativePad(info.slot, info);
+      if (old && old.id === pad.id) { pad.buttons = old.buttons; pad.axes = old.axes; }
+      next.set(info.slot, pad);
+    }
+    nativePads = next;
+    if (typeof draw === "function") draw();
+  } else if (message.type === "frame" && nativePads) {
+    const pad = nativePads.get(message.slot);
+    if (!pad) return;
+    const f = message.frame;
+    pad.buttons = nativeButtons(f);
+    // A browser's sticks have down as the positive direction.
+    pad.axes = f ? [f.left_x, -f.left_y, f.right_x, -f.right_y] : [0, 0, 0, 0];
+  }
+}
+function connectNativePads() {
+  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/host/pads`);
+  nativeSocket = socket;
+  socket.onmessage = (event) => { try { onNativePads(JSON.parse(event.data)); } catch { /* not for us */ } };
+  // Without the app's reader, the browser's own controllers are used again.
+  socket.onclose = () => { nativePads = null; if (host.pads) setTimeout(connectNativePads, 2000); };
+}
+async function askHost() {
+  try {
+    const before = host.update && host.update.state;
+    host = await (await fetch("/api/host")).json();
+    if (host.pads && !nativeSocket) connectNativePads();
+    const now = host.update && host.update.state;
+    if (now === "ready" && before && before !== "ready") toast(`ZeroPlay ${host.update.version} is ready. It starts next time, or restart now under Settings, About.`, true);
+    if (now !== before && typeof draw === "function") draw();
+  } catch { /* an older server: no app around it */ }
+}
+async function restartApp() {
+  if (!(await confirmAsk("Restart ZeroPlay?", `ZeroPlay closes and opens again as version ${host.update.version}. A game that is running keeps running on the console.`, "Restart"))) return;
+  try { await fetch("/api/host/restart", { method: "POST" }); } catch { /* it is closing */ }
+}
+askHost();
+setInterval(askHost, 20000);
+
 function readPads() {
+  if (nativePads) {
+    // The app hears controllers even behind another window; the page only acts when it is in front.
+    if (document.hasFocus()) return [...nativePads.values()];
+    return [...nativePads.values()].map((pad) => ({ ...pad, buttons: nativeButtons(null), axes: [0, 0, 0, 0] }));
+  }
   const pads = new Map();
   let list = [];
   try {
@@ -2063,6 +1160,7 @@ function navDirection(local, bits, state) {
 }
 
 function navigate(bits, local, state) {
+  if (pressed(local, bits, 0xffff) && bits) inputUsed("big");
   const dialogOpen = !$("dialog").classList.contains("hidden");
   if (controlsOpen && capture && !dialogOpen) return;
   if (menuOpen && !dialogOpen && !controlsOpen) {
@@ -2145,7 +1243,7 @@ function pollPads() {
     } else navigate(held, gp.index, state);
     prevButtons.set(gp.index, held);
   }
-  if (wantsMenu) { openMenu(); return; }
+  if (wantsMenu) { inputUsed("big"); openMenu(); return; }
   updateMouseStick();
   const kbActive = playing && (keysDown.size > 0 || mouseLocked());
   if (kbActive) states.set(KEYBOARD_LOCAL, keyboardState());
@@ -2517,287 +1615,70 @@ if (iosApp) {
   }, 1000);
 }
 
-// The clock, on Home and in the game menu.
-function tick() {
-  const now = new Date();
-  const text = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-  $("clock").textContent = text;
-  $("menu-clock").textContent = text;
-  if (menuOpen) renderMenu();
+// ── The screens ──────────────────────────────────────────────────────────────
+// Every place is drawn into #view from the newest status, in one of two
+// designs that show the same places and the same data:
+//   big screen: tabs along the top (LB / RB), one row, list or grid a screen,
+//               for a controller or a TV remote;
+//   desktop:    a game list down the side and a page per game, for a mouse,
+//               keys and touch (also on a phone).
+// A controller button switches to big screen, the mouse or a finger to
+// desktop; Settings › Look and themes can lock one.
+
+const PLACES = ["home", "library", "players", "controls", "settings"];
+const PLACE_NAMES = { home: "Home", library: "Library", players: "Players", controls: "Controls", settings: "Settings" };
+const V = { place: "home", pages: [], q: "", game: null, focus: null, libShow: 0, libSort: 0, ctl: null, wizard: 0 };
+const page = () => V.pages[V.pages.length - 1] || null;
+const view = $("view");
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let H = []; // what the buttons of the page now showing do
+let HK = {}; // what X, Y and ≡ do on it
+const on = (fn) => `data-h="${H.push(fn) - 1}"`;
+let lastLaunched = null; // { game, at }
+let watchSince = 0;
+
+// ── Which design ─────────────────────────────────────────────────────────────
+
+const SIZES = [[0.9, "Small"], [1, "Normal"], [1.1, "Large"], [1.2, "Larger"]];
+const theme = { bg: "dark", accent: "#3DF5A7", art: true, follow: false, size: 1, design: "auto", ...loadJson("zp-theme", {}) };
+const prefersLight = window.matchMedia("(prefers-color-scheme: light)");
+// With no mouse and no touch screen (a TV box), start on big screen.
+let autoDesign = window.matchMedia("(any-pointer: fine)").matches || window.matchMedia("(any-pointer: coarse)").matches ? "desk" : "big";
+const design = () => (theme.design === "big" || theme.design === "desk" ? theme.design : autoDesign);
+function inputUsed(kind) {
+  if (autoDesign === kind) return;
+  autoDesign = kind;
+  if (theme.design !== "auto") return;
+  applyTheme();
+  draw(true);
 }
-tick();
-setInterval(tick, 10000);
+let moved = 0;
+window.addEventListener("pointerdown", (e) => { if (e.pointerType !== "") inputUsed("desk"); }, true);
+window.addEventListener("mousemove", (e) => { moved += Math.abs(e.movementX || 0) + Math.abs(e.movementY || 0); if (moved > 60) { moved = 0; if (!document.pointerLockElement) inputUsed("desk"); } }, true);
 
-// Opened from an app (Korie's ZeroPlay add-on): "#session=…" hands over its sign-in, so
-// nobody types a password with a remote; "?play=1&console=…" goes straight to the stream.
-let autoPlay = false;
-async function fromApp() {
-  const hash = new URLSearchParams(location.hash.slice(1));
-  const token = hash.get("session");
-  if (token) {
-    try {
-      await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) });
-    } catch {}
-  }
-  const query = new URLSearchParams(location.search);
-  if (query.get("console")) selected = query.get("console");
-  if (query.has("play")) autoPlay = true;
-  if (token || query.has("play") || query.has("console")) history.replaceState(null, "", location.pathname);
+function applyTheme() {
+  const root = document.documentElement;
+  if (!["dark", "light", "black", "midnight"].includes(theme.bg)) theme.bg = "dark";
+  if (!/^#[0-9a-f]{6}$/i.test(theme.accent)) theme.accent = "#3DF5A7";
+  if (!SIZES.find((s) => s[0] === theme.size)) theme.size = 1;
+  if (!["auto", "big", "desk"].includes(theme.design)) theme.design = "auto";
+  root.dataset.bg = theme.follow ? (prefersLight.matches ? "light" : "dark") : theme.bg;
+  root.dataset.design = design();
+  root.style.setProperty("--accent", theme.accent);
+  root.style.setProperty("--scale", String(theme.size));
+  // Dark or white text on the accent, whichever reads better.
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(theme.accent.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  root.style.setProperty("--on-accent", 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? "#17181c" : "#ffffff");
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = getComputedStyle(root).getPropertyValue("--bg").trim() || "#17181c";
+  try { localStorage.setItem("zp-theme", JSON.stringify(theme)); } catch {}
 }
+const setTheme = (change) => { Object.assign(theme, change); applyTheme(); draw(true); };
+prefersLight.addEventListener("change", applyTheme);
 
-fromApp().finally(checkAccess);
+// ── Questions ────────────────────────────────────────────────────────────────
+// A question, or a short list of choices. Gives back the chosen value, or null.
 
-// ── Moving around: layers, focus, questions ─────────────────────────────────
-// Library, Settings, Addons, Look and themes and Who is playing lie over Home.
-// Wherever you are, the arrow keys, a TV remote and a controller move the
-// focus to the nearest thing in that direction; Enter or A chooses it, Escape
-// or B goes back.
-
-const LAYERS = { library: "library", settings: "profiles", who: "who" };
-const layers = []; // open layers, the top one last: { name, back }
-const layer = () => (layers.length ? layers[layers.length - 1].name : null);
-let settingsSection = "consoles";
-
-function openLayer(name, keepFilter) {
-  if (layer() === name) return;
-  layers.push({ name, back: document.activeElement });
-  profilesOpen = name === "settings";
-  if (name === "settings") {
-    lastAdmin = "";
-    const waiting = status && status.admin && (status.admin.requests.length || (status.admin.timeRequests || []).length);
-    showSection(waiting ? "people" : settingsSection);
-    if (status) renderProfiles(status);
-  }
-  if (name === "library") {
-    libKey = libSideKey = "";
-    if (!keepFilter) libFilter = "";
-    if (status) renderLibrary(status);
-  }
-  if (name === "who" && status) renderWho(status);
-  applyLayer();
-  const first = name === "library" ? $("game-grid").firstElementChild
-    : name === "settings" ? $("settings-nav").querySelector(".side-item.active")
-    : name === "who" ? $("who-list").querySelector(".me") : null;
-  focusEl(first && first.getClientRects().length ? first : firstFocus(scopeRoot()));
-}
-
-function closeLayer() {
-  const top = layers.pop();
-  if (!top) return;
-  profilesOpen = layer() === "settings";
-  if (top.name === "settings") { editing = null; consoleDetail = null; }
-  applyLayer();
-  if (top.back && top.back.isConnected && top.back.getClientRects().length) focusEl(top.back);
-  else ensureFocus();
-}
-
-function applyLayer() {
-  const top = layer();
-  for (const [name, id] of Object.entries(LAYERS)) show($(id), name === top);
-  $("home-main").inert = !!top;
-}
-
-const sectionItems = () => [...document.querySelectorAll("#settings-nav .side-item")].filter((i) => i.getClientRects().length || !i.classList.contains("admin-only") || document.body.classList.contains("is-admin"));
-function showSection(name) {
-  const items = [...document.querySelectorAll("#settings-nav .side-item")];
-  const wanted = items.find((i) => i.dataset.section === name);
-  if (!wanted || (wanted.classList.contains("admin-only") && !document.body.classList.contains("is-admin"))) name = "consoles";
-  settingsSection = name;
-  if (name !== "consoles") consoleDetail = null;
-  for (const item of items) item.classList.toggle("active", item.dataset.section === name);
-  for (const pane of document.querySelectorAll("#profiles [data-pane]")) show(pane, pane.dataset.pane === name);
-  if (status) renderConsoles(status);
-}
-// Opens Settings on one of its sections, from anywhere.
-function openSettings(section) {
-  while (layer() && layer() !== "settings") closeLayer();
-  if (layer() !== "settings") openLayer("settings");
-  showSection(section);
-  focusEl($("settings-nav").querySelector(".side-item.active"));
-}
-function stepSection(step) {
-  const items = sectionItems();
-  const i = items.findIndex((x) => x.dataset.section === settingsSection);
-  const next = items[(i + step + items.length) % items.length];
-  showSection(next.dataset.section);
-  focusEl(next);
-}
-// Moving onto a section opens it, so only one is ever marked.
-for (const item of document.querySelectorAll("#settings-nav .side-item")) {
-  item.onclick = () => showSection(item.dataset.section);
-  item.onfocus = () => { if (settingsSection !== item.dataset.section) showSection(item.dataset.section); };
-}
-
-// What the arrows move within: the question on top, else Controls, else the open layer, else the screen showing.
-function scopeRoot() {
-  if (!$("dialog").classList.contains("hidden")) return $("dialog");
-  if (controlsOpen) return $("controls");
-  if (menuOpen) return null;
-  if (!$("home").classList.contains("hidden")) return layer() ? $(LAYERS[layer()]) : $("home-main");
-  for (const name of ["login", "setup", "signin", "waking", "notsetup"]) if (!$(name).classList.contains("hidden")) return $(name);
-  return null;
-}
-
-const FOCUSABLE = 'button, a[href], input, select, textarea';
-function focusables(root) {
-  return [...root.querySelectorAll(FOCUSABLE)].filter((e) => !e.disabled && e.getClientRects().length > 0 && !e.closest("[inert]") && !e.matches(".hint[data-hint]"));
-}
-const isTextField = (e) => !!e && e.matches && e.matches('input:not([type="checkbox"]):not([type="color"]), textarea');
-
-// Where the focus starts: not in a text field on a touch screen, where that
-// would pop up the keyboard (and on iOS take the controller's input away).
-function firstFocus(root) {
-  if (!root) return null;
-  // In Settings the place to start is the section that is open.
-  if (root === $("profiles")) { const active = $("settings-nav").querySelector(".side-item.active"); if (active && active.getClientRects().length) return active; }
-  const list = focusables(root);
-  const touch = window.matchMedia("(pointer: coarse)").matches;
-  return (touch ? list.find((e) => !isTextField(e)) : list[0]) || null;
-}
-
-function focusEl(e) {
-  if (!e) return;
-  e.focus({ preventScroll: true });
-  e.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
-}
-
-// Keeps something focused, so the arrows always have a place to start from.
-function ensureFocus() {
-  const root = scopeRoot();
-  if (!root) return;
-  const active = document.activeElement;
-  if (active && active !== document.body && root.contains(active) && active.getClientRects().length > 0) return;
-  const card = $("game-tiles").firstElementChild;
-  const first = root === $("home-main") && card && card.getClientRects().length ? card : firstFocus(root);
-  if (first) first.focus({ preventScroll: true });
-}
-
-// Where the focus goes for up, down, left and right is decided by
-// js-spatial-navigation (the library LG's TV framework grew from). Here it is
-// only told which groups of things belong together. It listens to nothing
-// itself: the keys and the controller are passed to it from this file, so
-// typing in a field and playing with the arrow keys keep working.
-const inScope = (e) => { const root = scopeRoot(); return !!root && root.contains(e) && !e.closest("[inert]") && !e.matches(".hint[data-hint]") && e.getClientRects().length > 0; };
-SpatialNavigation.init();
-SpatialNavigation.pause();
-SpatialNavigation.set({ navigableFilter: inScope, straightOverlapThreshold: 0.3 });
-const stay = { left: "", right: "" }; // a row: left and right never leave it
-for (const [id, selector, more] of [
-  ["dialog", "#dialog button, #dialog input"],
-  ["home-top", "#home-main .topbar button, #home-main .jump-head button, #phone-tabs button"],
-  ["home-cards", "#game-tiles .card", { enterTo: "last-focused", leaveFor: stay }],
-  ["home-shortcuts", "#home-main .shortcut", { enterTo: "last-focused", defaultElement: "#btn-library", leaveFor: stay }],
-  ["lib-tools", "#library .tools button"],
-  ["lib-side", "#library .sources button", { enterTo: "default-element", defaultElement: "#lib-sources .active" }],
-  ["lib-grid", "#game-grid .card", { enterTo: "last-focused" }],
-  ["set-nav", "#settings-nav .side-item", { enterTo: "default-element", defaultElement: "#settings-nav .side-item.active" }],
-  ["set-pane", "#profiles .pane button, #profiles .pane a[href], #profiles .pane input, #profiles .pane select"],
-  ["who", "#who-list button"],
-  ["ctl-tabs", "#controls-pads button", { enterTo: "default-element", defaultElement: "#controls-pads .active" }],
-  ["ctl-buttons", "#controls-binds button", { enterTo: "last-focused" }],
-  ["ctl-sticks", "#controls-sticks button", { enterTo: "last-focused" }],
-  ["ctl-gyro", "#controls-gyro button, #controls-scope button", { enterTo: "last-focused" }],
-  ["rest", FOCUSABLE],
-]) SpatialNavigation.add({ id, selector, ...(more || {}) });
-
-function moveFocus(dir) {
-  const root = scopeRoot();
-  if (!root) return false;
-  const from = document.activeElement;
-  if (!from || from === document.body || !inScope(from)) {
-    focusEl(firstFocus(root));
-    return true;
-  }
-  // A value that steps with left and right.
-  if ((dir === "left" || dir === "right") && typeof from.adjust === "function") {
-    from.adjust(dir === "right" ? 1 : -1);
-    return true;
-  }
-  if (!SpatialNavigation.move(dir)) return false;
-  const now = document.activeElement;
-  if (now && now !== from) now.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
-  return true;
-}
-
-// A or Enter on the focused thing. A list that cannot be opened with a
-// controller steps to its next choice instead.
-function activate(e) {
-  if (!e || e === document.body) return;
-  if (e.matches("select")) {
-    if (!e.options.length) return;
-    e.selectedIndex = (e.selectedIndex + 1) % e.options.length;
-    e.dispatchEvent(new Event("change", { bubbles: true }));
-    return;
-  }
-  if (isTextField(e)) return;
-  e.click();
-}
-
-function goBack() {
-  if (!$("dialog").classList.contains("hidden")) { closeDialog(null); return true; }
-  if (controlsOpen) { if (capture) { capture = null; renderControls(); } else closeControls(); return true; }
-  if (layer() === "settings" && consoleDetail && settingsSection === "consoles") { closeConsole(); return true; }
-  if (layer()) { closeLayer(); return true; }
-  if (!$("waking").classList.contains("hidden")) { send({ t: "stop" }); return true; }
-  return false;
-}
-
-window.addEventListener("keydown", (event) => {
-  const dialogOpen = !$("dialog").classList.contains("hidden");
-  const inStream = !$("stream").classList.contains("hidden");
-  const DIRS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
-  const dir = DIRS[event.key];
-  if (!dialogOpen && !controlsOpen && inStream) {
-    if (!menuOpen) return;
-    // The in-game menu.
-    const items = menuItems();
-    const adjust = items[menuIndex] && items[menuIndex].dataset.adjust;
-    if (dir === "down" || dir === "up") {
-      event.preventDefault();
-      menuIndex = (menuIndex + (dir === "down" ? 1 : items.length - 1)) % items.length;
-      renderMenu();
-    } else if (event.key === "Enter" && items[menuIndex]) {
-      event.preventDefault();
-      items[menuIndex].click();
-    } else if (adjust && (dir === "left" || dir === "right")) {
-      event.preventDefault();
-      if (adjust === "volume") changeVolume(dir === "right" ? 10 : -10);
-      else stepQuality(dir === "right" ? 1 : -1);
-    }
-    return;
-  }
-  if (controlsOpen && capture) return;
-  const target = event.target;
-  const typing = isTextField(target);
-  if (dir) {
-    if (typing && (dir === "left" || dir === "right") && target.value) return;
-    if (target.matches && target.matches("select") && (dir === "up" || dir === "down")) return;
-    event.preventDefault();
-    moveFocus(dir);
-    return;
-  }
-  if (event.key === "Enter" && target.matches && target.matches('input[type="checkbox"]')) {
-    event.preventDefault();
-    target.click();
-    return;
-  }
-  if (event.key === "Enter" && target === $("dialog-input")) {
-    event.preventDefault();
-    closeDialog("ok");
-    return;
-  }
-  if (event.key === "Escape" || (event.key === "Backspace" && !typing)) {
-    if (goBack()) event.preventDefault();
-    return;
-  }
-  // The shoulder buttons and the other hint buttons, from a keyboard.
-  if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
-  const glyph = { PageUp: "LB", PageDown: "RB", x: "X", y: "Y", ContextMenu: "≡", m: "≡" }[event.key];
-  if (glyph && pressHint(glyph)) event.preventDefault();
-});
-
-// A question, or a short list of choices. Gives back the chosen value, or
-// null. With `input`, the "ok" choice gives back what was typed.
 let dialogResolve = null;
 let dialogReturn = null;
 function ask({ title, text, options, input, colors }) {
@@ -2808,6 +1689,7 @@ function ask({ title, text, options, input, colors }) {
     $("dialog-text").textContent = text || "";
     show($("dialog-text"), !!text);
     show($("dialog-input"), !!input);
+    if (input) { $("dialog-input").placeholder = input.placeholder || ""; $("dialog-input").value = input.value || ""; }
     show($("dialog-colors"), !!colors);
     $("dialog-colors").replaceChildren(...(colors || []).map((c) => {
       const b = el("button", { type: "button", className: c.toLowerCase() === theme.accent.toLowerCase() ? "active" : "" });
@@ -2816,10 +1698,6 @@ function ask({ title, text, options, input, colors }) {
       b.onclick = () => closeDialog(c);
       return b;
     }));
-    if (input) {
-      $("dialog-input").placeholder = input.placeholder || "";
-      $("dialog-input").value = input.value || "";
-    }
     $("dialog-buttons").replaceChildren(...options.map((o) => {
       const button = el("button", { className: o.danger ? "danger" : "", type: "button" },
         el("span", { textContent: o.label }), o.note ? el("small", { textContent: o.note }) : null);
@@ -2836,8 +1714,7 @@ function ask({ title, text, options, input, colors }) {
 }
 function closeDialog(value) {
   if (!dialogResolve) return;
-  const typed = !$("dialog-input").classList.contains("hidden");
-  if (typed && value === "ok") value = $("dialog-input").value;
+  if (!$("dialog-input").classList.contains("hidden") && value === "ok") value = $("dialog-input").value;
   show($("dialog"), false);
   const resolve = dialogResolve;
   dialogResolve = null;
@@ -2852,60 +1729,1129 @@ function confirmAsk(title, text, yes, danger) {
   const cancel = { label: "Cancel", value: false };
   return ask({ title, text, options: danger ? [cancel, go] : [go, cancel] }).then((v) => v === true);
 }
-
-// ── Look: background, accent colour and size (saved on this device) ─────────
-
-const SIZES = [[0.9, "Small"], [1, "Normal"], [1.1, "Large"], [1.2, "Larger"]];
-const theme = { bg: "dark", accent: "#3DF5A7", art: true, follow: false, size: 1, ...loadJson("zp-theme", {}) };
-const prefersLight = window.matchMedia("(prefers-color-scheme: light)");
-
-function applyTheme() {
-  const root = document.documentElement;
-  if (!["dark", "light", "black", "midnight"].includes(theme.bg)) theme.bg = "dark";
-  if (!/^#[0-9a-f]{6}$/i.test(theme.accent)) theme.accent = "#3DF5A7";
-  if (!SIZES.find((s) => s[0] === theme.size)) theme.size = 1;
-  const bg = theme.follow ? (prefersLight.matches ? "light" : "dark") : theme.bg;
-  root.dataset.bg = bg;
-  root.style.setProperty("--accent", theme.accent);
-  root.style.setProperty("--scale", String(theme.size));
-  // Dark or white text on the accent, whichever reads better.
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(theme.accent.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-  root.style.setProperty("--on-accent", 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? "#17181c" : "#ffffff");
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = getComputedStyle(root).getPropertyValue("--bg").trim() || "#17181c";
-  for (const button of document.querySelectorAll("#theme-bgs .bg-choice")) button.classList.toggle("active", button.dataset.bg === bg);
-  for (const button of document.querySelectorAll("#theme-accents .swatch")) button.classList.toggle("active", button.dataset.accent.toLowerCase() === theme.accent.toLowerCase());
-  const preset = [...document.querySelectorAll("#theme-accents .swatch")].some((b) => b.dataset.accent.toLowerCase() === theme.accent.toLowerCase());
-  $("theme-custom").querySelector(".value").textContent = preset ? "Pick" : theme.accent.toUpperCase();
-  $("theme-follow").querySelector(".value").textContent = theme.follow ? "On" : "Off";
-  $("theme-art").querySelector(".value").textContent = theme.art ? "On" : "Off";
-  $("theme-size").querySelector(".value").textContent = `◀ ${SIZES.find((s) => s[0] === theme.size)[1]} ▶`;
-  if (!theme.art) showBackdrop("");
-  try { localStorage.setItem("zp-theme", JSON.stringify(theme)); } catch {}
+// One of a list: gives back the chosen value, or undefined.
+async function pick(title, choices, now, text) {
+  const v = await ask({ title, text, options: [...choices.map(([value, label, note]) => ({ label, note: note || (value === now ? "Now" : ""), value: { v: value } })), { label: "Cancel", value: null }] });
+  return v ? v.v : undefined;
 }
-for (const button of document.querySelectorAll("#theme-bgs .bg-choice")) button.onclick = () => { theme.bg = button.dataset.bg; theme.follow = false; applyTheme(); };
-for (const button of document.querySelectorAll("#theme-accents .swatch")) button.onclick = () => { theme.accent = button.dataset.accent; applyTheme(); };
-// ZeroPlay's own colour chooser, so a controller or a remote can use it too.
+const notYet = (what) => toast(`${what} is not available yet.`, true);
+
+// ── The games ────────────────────────────────────────────────────────────────
+
+const gamesOf = (s, consoleId) => ((s.games || {})[consoleId]) || [];
+function hueOf(text) {
+  let h = 0;
+  for (const c of String(text)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+function ago(ms) {
+  if (!ms) return "";
+  const days = Math.floor((Date.now() - ms) / 86400000);
+  if (days < 1) return "Today";
+  if (days < 2) return "Yesterday";
+  if (days < 7) return `${days} days ago`;
+  if (days < 14) return "Last week";
+  if (days < 30) return `${Math.floor(days / 7)} weeks ago`;
+  if (days < 60) return "Last month";
+  if (days < 365) return `${Math.floor(days / 30)} months ago`;
+  return "Over a year ago";
+}
+// Every game on every console once, the running one first, then by when this
+// profile last started it through ZeroPlay, then in the console's own order.
+function entries() {
+  const s = status;
+  const mine = new Map((s.recent || []).map((r) => [r.game, r.at * 1000]));
+  const seen = new Map();
+  for (const c of s.consoles || []) {
+    for (const g of gamesOf(s, c.id)) {
+      const old = seen.get(g.id);
+      if (!old || (c.id === selected && old.console !== selected)) seen.set(g.id, { g, console: c.id, at: mine.get(g.id) || 0, running: isRunning(g, c.id) });
+    }
+  }
+  const all = [...seen.values()];
+  return all.map((e, i) => [e, i]).sort((a, b) => (b[0].running - a[0].running) || (b[0].at - a[0].at) || (a[1] - b[1])).map((x) => x[0]);
+}
+const isRunning = (g, consoleId) => status.stream.state === "live" && status.stream.title === g.name && status.stream.consoleId === consoleId;
+const artOf = (g) => g.square || g.image || g.hero || "";
+const heroOf = (g) => g.hero || g.image || g.square || "";
+const myName = () => (status.you && status.you.profile && status.you.profile.name) || "";
+const initial = (name) => (name || "?").trim().charAt(0).toUpperCase() || "?";
+const consoleNow = () => (status.consoles || []).find((c) => c.id === selected) || null;
+const consoleById = (id) => (status.consoles || []).find((c) => c.id === id) || null;
+const dotOf = (c) => (c && c.power === "On" ? "on" : c && c.power === "ConnectedStandby" ? "standby" : "");
+function playingText() {
+  const names = status.players.map((p) => p.name);
+  if (!names.length) return "Running now";
+  return `${names.length > 1 ? names.slice(0, -1).join(", ") + " and " : ""}${names[names.length - 1]} playing`;
+}
+function subOf(e) { return e.running ? "Running now" : (ago(e.at) || "Installed"); }
+function coverImg(g, cls) {
+  const art = artOf(g);
+  return art ? `<img class="${cls || "cover"}" src="${esc(art)}" alt="" loading="lazy">` : `<span class="${cls || "cover"} none" style="--hue: ${hueOf(g.name)}">${esc(g.name)}</span>`;
+}
+
+function launchGame(g, consoleId) {
+  const target = consoleId || selected;
+  if (!status || !target) return;
+  selected = target;
+  wantWatch = true;
+  lastLaunched = { game: g, at: Date.now() };
+  send({ t: "launch", console: target, game: g.id });
+  if (status.stream.state === "live") onStatus(status);
+}
+function play() {
+  if (!status || !selected) return;
+  wantWatch = true;
+  if (status.stream.state === "live") onStatus(status);
+  else send({ t: "start", id: selected });
+}
+const wakeConsole = (id) => { send({ t: "wake", id: id || selected }); toast("Asked the console to wake up.", true); };
+const refresh = () => { send({ t: "refresh" }); toast("Looking for consoles and games…", true); };
+async function logOut() {
+  await fetch("/api/logout", { method: "POST" }).catch(() => {});
+  if (ws) ws.close();
+}
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+async function closeGame() {
+  if (status.stream.state !== "live") return toast("No game is running through ZeroPlay.", true);
+  if (await confirmAsk("Close the game?", "This ends the stream for everyone. Closing the game on the Xbox itself is not available yet, so it keeps running there.", "End the stream", true)) {
+    if (typeof closeMenu === "function" && menuOpen) closeMenu();
+    wantWatch = false;
+    send({ t: "stop" });
+  }
+}
+async function pickConsole() {
+  const consoles = status.consoles || [];
+  if (!consoles.length) return toast(status.consoleError || "No consoles found. Turn on remote features on your Xbox.", true);
+  const options = consoles.map((c) => ({ label: c.name, note: powerText(c.power) + (c.id === selected ? " · showing" : ""), value: c.id }));
+  const now = consoleNow();
+  if (now && now.power !== "On") options.push({ label: `Wake ${now.name}`, value: "wake" });
+  options.push({ label: "Look for consoles and games again", value: "refresh" }, { label: "Close", value: null });
+  const v = await ask({ title: "Console", options });
+  if (v === "wake") wakeConsole();
+  else if (v === "refresh") refresh();
+  else if (v) { selected = v; draw(true); }
+}
+async function options() {
+  const list = [{ label: "Choose console", value: "console" }, { label: "Look for consoles and games again", value: "refresh" }];
+  if (document.fullscreenEnabled) list.push({ label: document.fullscreenElement ? "Leave full screen" : "Full screen", value: "full" });
+  list.push({ label: "Log out", value: "logout" }, { label: "Close", value: null });
+  const v = await ask({ title: "Options", options: list });
+  if (v === "console") pickConsole();
+  else if (v === "refresh") refresh();
+  else if (v === "full") toggleFullscreen();
+  else if (v === "logout") logOut();
+}
+async function search() {
+  const text = await ask({ title: "Search", input: { placeholder: "Name of a game", value: V.q }, options: [{ label: "Search", value: "ok" }, { label: "Show everything", value: "clear" }, { label: "Cancel", value: null }] });
+  if (text === null) return;
+  V.q = text === "clear" ? "" : text;
+  go("library");
+}
+async function switchTo(p) {
+  const me = status.you && status.you.profile;
+  if (me && p.id === me.id) return;
+  if (await confirmAsk(`Switch to ${p.name}?`, `${me ? me.name : "You"} will be logged out on this device, and ${p.name} logs in.`, `Log in as ${p.name}`)) logOut();
+}
+function addProfile() {
+  if (!status.admin) return toast("Only an admin can add a profile.", true);
+  if (V.place === "settings" && page() === "people") open("people-form");
+  else go("settings", ["people", "people-form"]);
+  setTimeout(() => $("add-name").focus(), 50);
+}
+
+// ── Going places ─────────────────────────────────────────────────────────────
+
+function go(place, pages) {
+  V.place = place;
+  V.pages = pages || [];
+  V.game = null;
+  draw(true);
+  focusFirst();
+}
+const cameFrom = []; // the row each opened page was opened from, so Back lands on it again
+function open(pageName, arg) {
+  cameFrom[V.pages.length] = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+  V.pages.push(pageName);
+  if (arg !== undefined) V.arg = arg;
+  draw(true);
+  focusFirst();
+}
+function back() {
+  if (V.pages.length) { const left = V.pages.pop(); if (left === "people-form") editing = null; draw(true); focusKey(cameFrom[V.pages.length] || left) || focusKey(left) || focusFirst(); return true; }
+  if (V.game) { const id = V.game; V.game = null; draw(true); focusKey("g:" + id) || focusFirst(); return true; }
+  if (V.place !== "home" && design() === "big") { go("home"); return true; }
+  return false;
+}
+const focusKey = (key) => { const e = [...view.querySelectorAll("[data-key]")].find((x) => x.dataset.key === key); if (e) { focusEl(e); return true; } return false; };
+function focusFirst() {
+  if (design() !== "big") return;
+  const e = view.querySelector("[data-first]") || firstFocus(view);
+  if (e) focusEl(e);
+}
+
+// ── What the settings pages hold (the same for both designs) ─────────────────
+// A row: { k, l (name), v (value), fn (choosing it), sw (an on/off switch), go (opens a page), danger, adj }.
+
+const onOff = (v) => (v ? "On" : "Off");
+function consoleRows(c) {
+  const s = status;
+  const cap = s.capture;
+  const me = s.you && s.you.profile;
+  const mayHome = !me || me.xboxHome;
+  const live = s.stream.state === "live";
+  const liveHere = live && s.stream.consoleId === c.id;
+  const rows = [{ k: "status", l: "Status", v: `${liveHere ? "Streaming" : powerText(c.power)}${c.remotePlay ? "" : " · remote features are off"}`, go: true, fn: async () => {
+    const options = [];
+    if (c.id !== selected) options.push({ label: "Show this console on Home", value: "use" });
+    if (c.power !== "On" && !liveHere) options.push({ label: `Wake ${c.name}`, value: "wake" });
+    if (live) options.push({ label: "End the stream for everyone", value: "stop", danger: true });
+    options.push({ label: "Look for consoles and games again", value: "refresh" }, { label: "Close", value: null });
+    const v = await ask({ title: c.name, options });
+    if (v === "use") { selected = c.id; draw(true); } else if (v === "wake") wakeConsole(c.id); else if (v === "stop") send({ t: "stop" }); else if (v === "refresh") refresh();
+  } }];
+  if (cap) {
+    const sendCapture = (change) => {
+      const next = { device: cap.device || null, audio: cap.audioChoice || null, sharp: !!cap.sharp, ...change };
+      if (!next.device) next.audio = null;
+      send({ t: "adminCapture", device: next.device, audio: next.audio, sharp: next.sharp });
+    };
+    const device = cap.devices.find((d) => d.path === cap.device);
+    rows.push({ k: "pic", l: "Picture from", v: cap.device ? `Capture card: ${device ? device.name : cap.device}` : "Xbox remote play", go: true, fn: async () => {
+      const v = await pick("Picture from", [["", "Xbox remote play"], ...cap.devices.map((d) => [d.path, `Capture card: ${d.name}`, d.reachable ? "" : "not reachable yet"])], cap.device || "", cap.devices.length ? "" : "No capture card found.");
+      if (v !== undefined) sendCapture({ device: v || null, audio: v ? (cap.audioChoice || "auto") : null });
+    } });
+    const sound = !cap.device || !cap.audioChoice ? "Xbox remote play" : cap.audioChoice === "auto" ? "The capture card" : `Sound card: ${(cap.audio.find((a) => a.id === cap.audioChoice) || { name: cap.audioChoice }).name}`;
+    rows.push({ k: "snd", l: "Sound from", v: sound, go: true, fn: async () => {
+      if (!cap.device) return toast("Sound comes from Xbox remote play. Choose a capture card for the picture first.", true);
+      const v = await pick("Sound from", [["", "Xbox remote play"], ["auto", "The capture card"], ...cap.audio.map((a) => [a.id, `Sound card: ${a.name}`])], cap.audioChoice || "");
+      if (v !== undefined) sendCapture({ audio: v || null });
+    } });
+    rows.push({ k: "fps", l: "Capture frame rate", v: cap.sharp ? "30 fps, sharper (up to 4K)" : "60 fps, smoother", go: true, fn: () => (cap.device ? sendCapture({ sharp: !cap.sharp }) : toast("Only used with a capture card.", true)) });
+  }
+  rows.push({ k: "home", l: "Open Xbox Home", v: "Installing games, updates", btn: "Open Xbox Home", fn: () => {
+    if (!mayHome) return toast("Your profile may not open Xbox Home.", true);
+    if (live && !liveHere) return toast(`${s.stream.consoleName} is streaming now. End that stream first.`, true);
+    selected = c.id;
+    play();
+  } });
+  rows.push({ k: "guide", l: "Open the Xbox guide", v: "Achievements, friends, parties", fn: () => {
+    if (!mayHome) return toast("Your profile may not press the Xbox button.", true);
+    if (!liveHere) return toast("Start a game or open Xbox Home first. In a game, hold the Xbox button for a second.", true);
+    sendGuide();
+    wantWatch = true;
+    onStatus(status);
+  } });
+  if (s.admin) {
+    const may = s.admin.profiles.filter((p) => p.xboxHome);
+    rows.push({ k: "who", l: "Who may open Xbox Home", v: may.length === s.admin.profiles.length ? "Everyone" : may.every((p) => p.admin) ? "Admins only" : `${may.length} profiles`, go: true, fn: () => go("settings", ["people"]) });
+  }
+  rows.push({ k: "xb", l: "Xbox button in a game", v: "Opens the ZeroPlay menu", fn: () => toast("The Xbox button opens ZeroPlay's menu. Hold it for a second to send it on to the Xbox.", true) });
+  return rows;
+}
+function sendGuide() {
+  const local = sent.keys().next().value ?? 0;
+  const tap = (buttons) => send({ t: "pad", local, buttons, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0 });
+  tap(BTN.nexus);
+  setTimeout(() => tap(0), 150);
+}
+function serverRows() {
+  const s = status;
+  const p = s.playit || { state: "off" };
+  const what = s.thisDevice ? "this device" : "this server";
+  return [
+    { k: "lan", l: `Open ${what} on the home network`, v: s.thisDevice ? "Off" : "On", sw: !s.thisDevice, fn: () => (s.thisDevice ? notYet("Opening this device on the home network") : toast("This server is open on the home network. That is how it is reached.", true)) },
+    { k: "out", l: `Open ${what} to outside with playit.gg`, v: p.state === "running" ? "On" : p.state === "claiming" ? "Linking…" : "Off", sw: p.state === "running", fn: () => { remoteOpen = !remoteOpen; draw(true); } },
+  ];
+}
+const ADDONS = [
+  ["Xbox Remote Play", "Play your own Xbox. Up to 4 players, game library, wake from sleep.", true],
+  ["PlayStation Remote Play", "Play your own PS4 or PS5. Linked once with a PIN from the console.", false],
+  ["GeForce NOW", "Cloud games from your own GeForce NOW account. Works without a server.", false],
+];
+async function addonChosen(name) {
+  if (name !== "Xbox Remote Play") return notYet(`The ${name} addon`);
+  const options = [{ label: "Set up consoles", value: "consoles" }];
+  if (status.admin) options.push({ label: "Sign out of the Microsoft account", value: "signout", danger: true });
+  options.push({ label: "Close", value: null });
+  const v = await ask({ title: name, text: "Built in. It uses the Microsoft account ZeroPlay is signed in with.", options });
+  if (v === "consoles") go("settings", ["consoles"]);
+  else if (v === "signout" && await confirmAsk("Sign out of Microsoft?", "Nobody can play through this ZeroPlay until it is signed in again.", "Sign out", true)) send({ t: "logout" });
+}
+const BGS = [["dark", "Dark", "#17181c", "#fff"], ["light", "Light", "#f1f2f5", "#17181c"], ["black", "Black", "#000", "#fff"], ["midnight", "Midnight", "#1b2440", "#fff"]];
+const ACCENTS = [["#3DF5A7", "Mint"], ["#E5FF00", "Lime"], ["#FFC53D", "Amber"], ["#FF7A59", "Coral"], ["#FF5C8A", "Pink"], ["#B58CFF", "Violet"], ["#5B8CFF", "Blue"], ["#39D5FF", "Cyan"]];
+const accentName = () => (ACCENTS.find((a) => a[0].toLowerCase() === theme.accent.toLowerCase()) || [0, theme.accent.toUpperCase()])[1];
+const DESIGNS = [["auto", "Switches by itself"], ["big", "Big screen"], ["desk", "Desktop"]];
 function hslHex(h, s, l) {
   const a = s * Math.min(l, 1 - l);
   const f = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, "0"); };
   return `#${f(0)}${f(8)}${f(4)}`;
 }
-$("theme-custom").onclick = async () => {
+async function ownColour() {
   const colors = [];
   for (const l of [0.78, 0.66, 0.55, 0.44]) for (let h = 0; h < 360; h += 30) colors.push(hslHex(h, 0.92, l));
-  const picked = await ask({ title: "Own accent colour", colors, options: [{ label: "Cancel", value: null }] });
-  if (picked) { theme.accent = picked; applyTheme(); }
-};
-$("theme-follow").onclick = () => { theme.follow = !theme.follow; applyTheme(); };
-$("theme-art").onclick = () => { theme.art = !theme.art; applyTheme(); };
-function stepSize(step, wrap) {
-  let i = SIZES.findIndex((s) => s[0] === theme.size) + step;
-  if (i >= SIZES.length) i = wrap ? 0 : SIZES.length - 1;
-  theme.size = SIZES[Math.max(0, i)][0];
-  applyTheme();
+  const v = await ask({ title: "Own accent colour", colors, options: [{ label: "Cancel", value: null }] });
+  if (v) setTheme({ accent: v });
 }
-$("theme-size").onclick = () => stepSize(1, true);
-$("theme-size").adjust = (step) => stepSize(step, false);
-prefersLight.addEventListener("change", applyTheme);
+const stepSize = (step) => { const i = Math.max(0, Math.min(SIZES.length - 1, SIZES.findIndex((s) => s[0] === theme.size) + step)); setTheme({ size: SIZES[i][0] }); };
+function lookRows(short) {
+  const rows = [
+    { k: "bg", l: "Background", v: BGS.find((b) => b[0] === theme.bg)[1], go: true, fn: async () => { const v = await pick("Background", BGS.map((b) => [b[0], b[1]]), theme.bg); if (v) setTheme({ bg: v, follow: false }); } },
+    { k: "acc", l: "Accent colour", v: accentName(), go: true, fn: async () => { const v = await pick("Accent colour", ACCENTS, theme.accent); if (v) setTheme({ accent: v }); } },
+  ];
+  if (!short) rows.push({ k: "own", l: "Own accent colour", v: "Pick", go: true, fn: ownColour },
+    { k: "follow", l: "Follow the device", v: onOff(theme.follow), sw: theme.follow, fn: () => setTheme({ follow: !theme.follow }) },
+    { k: "art", l: design() === "big" ? "Game art behind Home" : "Game art behind pages", v: onOff(theme.art), sw: theme.art, fn: () => setTheme({ art: !theme.art }) });
+  rows.push({ k: "size", l: "Size of everything", v: SIZES.find((s) => s[0] === theme.size)[1], go: true, adj: stepSize, fn: async () => { const v = await pick("Size of everything", SIZES, theme.size); if (v) setTheme({ size: v }); } });
+  if (!short) rows.push({ k: "design", l: "Design", v: `${design() === "big" ? "Big screen" : "Desktop"}${theme.design === "auto" ? " · switches by itself" : ""}`, go: true, fn: async () => { const v = await pick("Design", DESIGNS, theme.design, "Big screen is for a controller or a TV remote. Desktop is for a mouse, keys and touch."); if (v) setTheme({ design: v }); } });
+  return rows;
+}
+// Only in the app: it keeps itself up to date.
+function updateRows() {
+  const u = host.app && host.update;
+  if (!u) return [];
+  if (u.state === "ready") return [{ k: "upd", l: `Version ${u.version} is ready`, v: "Restart", btn: "Restart", fn: restartApp }];
+  if (u.state === "downloading") return [{ k: "upd", l: "Updates", v: `Downloading ${u.version}…`, fn: () => {} }];
+  if (u.state === "failed") return [{ k: "upd", l: "Updates", v: "Could not update this time", fn: () => toast(u.error || "The update could not be fetched.") }];
+  return [{ k: "upd", l: "Updates", v: "Up to date · checked when the app starts", fn: () => {} }];
+}
+function aboutRows() {
+  return [
+    { k: "ver", l: "Version", v: status.version ? `ZeroPlay ${status.version}` : "ZeroPlay", fn: () => {} },
+    ...updateRows(),
+    { k: "src", l: "Source and licences", v: "github.com/MightyX3N/ZeroPlay", fn: () => window.open("https://github.com/MightyX3N/ZeroPlay", "_blank", "noopener") },
+    { k: "nav", l: "Moving around with a controller", v: "js-spatial-navigation · MPL 2.0", fn: () => window.open("/vendor/spatial_navigation.LICENSE.txt", "_blank", "noopener") },
+  ];
+}
+const ABOUT_TEXT = "Play your consoles from any device, with any controller or with mouse and keyboard. ZeroPlay is not made or endorsed by Microsoft. MIT licence. The Xbox connection is a port of work by UnknownSKL (Greenlight, xbox-xcloud-player). Font: Outfit, SIL Open Font License.";
+const SECTIONS = () => [
+  ["people", "Profiles and access", status.admin ? `${status.admin.profiles.length} profile${status.admin.profiles.length === 1 ? "" : "s"}` : "", true],
+  ["turns", "Play time and turns", status.admin ? onOff(status.admin.settings.timedPlay) : "", true],
+  ["consoles", "Consoles", `${(status.consoles || []).length} console${(status.consoles || []).length === 1 ? "" : "s"}`],
+  ["addons", "Addons", "1 installed"],
+  ["servers", "Servers", status.thisDevice ? "This device" : "This server"],
+  ["look", "Look and themes", `${BGS.find((b) => b[0] === theme.bg)[1]} · ${accentName()}`],
+  ["about", "About ZeroPlay", status.version || ""],
+].filter((x) => !x[3] || status.admin);
+const SECTION_TEXT = {
+  people: "Who can use this ZeroPlay, and what each may do.", turns: "Players who opt in take turns in control.",
+  consoles: "Picture and sound source, capture card and Xbox Home for each console.", addons: "Each console or service is an addon. Its games show in the Library.",
+  servers: "The app connects to its own built-in server by itself. Add your Docker server or a friend's and switch between them.", look: "Saved on this device.", about: ABOUT_TEXT,
+};
+function peopleRows() {
+  const a = status.admin;
+  const rows = [];
+  for (const r of a.requests) rows.push({ k: "rq" + r.id, l: `${r.name} asks for access`, v: "Waiting", go: true, fn: async () => { const v = await ask({ title: `${r.name} asks for access`, options: [{ label: "Approve", value: 1 }, { label: "Decline", value: 2, danger: true }, { label: "Later", value: null }] }); if (v) send({ t: "adminAnswer", id: r.id, approve: v === 1 }); } });
+  for (const r of a.timeRequests || []) rows.push({ k: "tq" + r.id, l: `${r.name} asks for ${r.minutes} more minutes`, v: "Waiting", go: true, fn: async () => { const v = await ask({ title: `${r.name} asks for more time`, options: [{ label: "Give time", value: 1 }, { label: "No", value: 2 }, { label: "Later", value: null }] }); if (v) send({ t: "adminAnswerTime", id: r.id, approve: v === 1 }); } });
+  for (const p of a.profiles) rows.push({ k: "p" + p.id, l: p.name, v: p.admin ? "Admin" : (p.xboxHome ? "May open Xbox Home" : "Player"), go: true, person: p, fn: () => { editing = p.id; lastAdmin = ""; renderProfiles(status); open("people-form"); } });
+  rows.push({ k: "add", l: "Add a profile", v: "", go: true, fn: addProfile });
+  rows.push({ k: "allow", l: "Allow access requests", v: onOff(a.settings.allowRequests), sw: a.settings.allowRequests, fn: () => send({ t: "adminAllowRequests", allow: !a.settings.allowRequests }) });
+  return rows;
+}
+
+// ── Controls: what they hold ─────────────────────────────────────────────────
+
+let controlsOpen = false; // over a game
+let capture = null; // { target, padId, baseline: Set, until }
+const sticks = { swap: false, deadL: 8, deadR: 8, invertRY: false, deadT: 0, rumble: true, ...loadJson("zp-sticks", {}) };
+const saveSticks = () => { localStorage.setItem("zp-sticks", JSON.stringify(sticks)); renderControls(); };
+const padName = (id) => {
+  if (id === "kbm") return "Keyboard and mouse";
+  if (id === "touch") return "Touch";
+  if (/dualsense/i.test(id)) return "DualSense";
+  if (/dualshock|wireless controller/i.test(id)) return "PlayStation controller";
+  if (/xbox|xinput/i.test(id)) return "Xbox controller";
+  return id.replace(/\s*\(.*$/, "").trim().slice(0, 28) || "Controller";
+};
+const controlTabs = () => [...new Set(readPads().map((p) => p.id)), "kbm", "touch"];
+function controlTab() { const tabs = controlTabs(); if (!tabs.includes(V.ctl)) V.ctl = tabs[0]; return V.ctl; }
+const isPad = (id) => id !== "kbm" && id !== "touch";
+function toggleSeparate() {
+  separatePlayers = !separatePlayers;
+  localStorage.setItem("zp-separate", separatePlayers ? "on" : "off");
+  unplugAll();
+  mergedWasActive = false;
+  renderControls();
+}
+const stepPct = (name, step) => { sticks[name] = Math.max(0, Math.min(40, sticks[name] + step * 2)); if (name === "deadL") sticks.deadR = sticks.deadL; saveSticks(); };
+const pickPct = async (name, title) => { const v = await pick(title, [0, 4, 8, 12, 16, 20, 30].map((n) => [n, `${n}%`]), sticks[name]); if (v !== undefined) { sticks[name] = v; if (name === "deadL") sticks.deadR = v; saveSticks(); } };
+function stickRows(full) {
+  const t = (name) => () => { sticks[name] = !sticks[name]; saveSticks(); };
+  const rows = [{ k: "swap", l: "Swap the sticks", v: onOff(sticks.swap), sw: sticks.swap, fn: t("swap") },
+    { k: "dead", l: "Stick dead zone", v: `${sticks.deadL}%`, go: true, adj: (s) => stepPct("deadL", s), fn: () => pickPct("deadL", "Stick dead zone") },
+    { k: "inv", l: "Invert right stick up/down", v: onOff(sticks.invertRY), sw: sticks.invertRY, fn: t("invertRY") }];
+  if (full) rows.push({ k: "trig", l: "Trigger dead zone", v: `${sticks.deadT}%`, go: true, adj: (s) => stepPct("deadT", s), fn: () => pickPct("deadT", "Trigger dead zone") });
+  rows.push({ k: "rumble", l: "Rumble", v: onOff(sticks.rumble), sw: sticks.rumble, fn: t("rumble") });
+  return rows;
+}
+function gyroRows() {
+  const set = (change) => () => { Object.assign(gyro, change); saveGyro(); renderControls(); };
+  const rows = [{ k: "gyro", l: "Gyro aiming", v: onOff(gyro.on), sw: gyro.on, fn: () => setGyro(!gyro.on) }];
+  rows.push({ k: "gstick", l: "Moves", v: gyro.stick === "left" ? "Left stick" : "Right stick", go: true, fn: set({ stick: gyro.stick === "left" ? "right" : "left" }) },
+    { k: "ghold", l: "Only while holding", v: gyro.hold ? "LT" : "Always on", go: true, fn: set({ hold: !gyro.hold }) },
+    { k: "gsens", l: "Sensitivity", v: String(gyro.sens), go: true, adj: (s) => changeGyroSens(s), fn: async () => { const v = await pick("Gyro sensitivity", GYRO_SENS.map((n) => [n, String(n)]), gyro.sens); if (v !== undefined) { gyro.sens = v; saveGyro(); renderControls(); } } },
+    { k: "ginx", l: "Invert left/right", v: onOff(gyro.invX), sw: gyro.invX, fn: set({ invX: !gyro.invX }) },
+    { k: "giny", l: "Invert up/down", v: onOff(gyro.invY), sw: gyro.invY, fn: set({ invY: !gyro.invY }) });
+  return rows;
+}
+function mouseRows() {
+  const stepSens = (step) => { mouseSens = SENSITIVITIES[Math.max(0, Math.min(SENSITIVITIES.length - 1, SENSITIVITIES.indexOf(mouseSens) + step))]; localStorage.setItem("zp-mouse-sens", String(mouseSens)); renderControls(); };
+  return [{ k: "msens", l: "Mouse sensitivity", v: String(mouseSens), go: true, adj: stepSens, fn: async () => { const v = await pick("Mouse sensitivity", SENSITIVITIES.map((n) => [n, String(n)]), mouseSens); if (v !== undefined) { mouseSens = v; localStorage.setItem("zp-mouse-sens", String(v)); renderControls(); } } }];
+}
+const KEY_ROWS = [["Left stick", "W A S D"], ["Right stick", "The mouse, or I J K L"], ["A", "Space"], ["B", "B or Backspace"], ["X", "X"], ["Y", "Y"],
+  ["LB / RB", "Q / E, or the wheel"], ["LT / RT", "Z / C, or right / left click"], ["View / Menu", "Tab / Enter"], ["Stick presses", "F / G, or middle click"], ["D-pad", "Arrow keys"]];
+function bindRows() {
+  const id = controlTab();
+  if (id === "kbm") return KEY_ROWS.map(([l, v]) => ({ k: "key" + l, l, v, kbd: true, fn: () => notYet("Changing keys") }));
+  if (id === "touch") return [{ k: "touch", l: "Touch controls", v: "Not available yet", fn: () => notYet("Playing with touch controls") }];
+  const pad = readPads().find((p) => p.id === id);
+  const count = pad ? (pad.buttons || []).length : 0;
+  return TARGETS.map((t) => {
+    const found = [];
+    for (let i = 0; i < Math.max(count, TARGETS.length); i++) if (targetOf(id, i) === t) found.push(physicalName(i));
+    const waiting = capture && capture.target === t;
+    return { k: "b" + t, l: TARGET_NAMES[t], v: waiting ? "Press a button…" : (found.join(", ") || "Not set"), kbd: true, waiting, fn: () => startCapture(t) };
+  });
+}
+function rawPressed(pad) {
+  const down = new Set();
+  (pad.buttons || []).forEach((b, i) => { if (buttonDown(b)) down.add(i); });
+  return down;
+}
+function startCapture(target) {
+  const pad = readPads().find((p) => p.id === controlTab());
+  if (!pad) return;
+  capture = { target, padId: pad.id, baseline: rawPressed(pad), until: performance.now() + 6000 };
+  renderControls();
+}
+// Waits for a button that was not already held when picking started.
+function runCapture() {
+  const pad = readPads().find((p) => p.id === capture.padId);
+  if (!pad || performance.now() > capture.until) { capture = null; renderControls(); return; }
+  const down = rawPressed(pad);
+  for (const i of [...capture.baseline]) if (!down.has(i)) capture.baseline.delete(i);
+  for (const i of down) {
+    if (!capture.baseline.has(i)) {
+      bindButton(capture.padId, capture.target, i, (pad.buttons || []).length);
+      capture = null;
+      prevButtons.set(pad.index, 0xffff); // not also a click on what is under the cursor
+      renderControls();
+      return;
+    }
+  }
+}
+function resetControls() {
+  const id = controlTab();
+  if (isPad(id)) { resetButtons(id); toast("Buttons are back to default.", true); } else toast("Nothing to reset here.", true);
+  renderControls();
+}
+async function pickController() {
+  const v = await pick("Controller", controlTabs().map((id) => [id, padName(id)]), controlTab(), "Which one these settings are for.");
+  if (v !== undefined) { V.ctl = v; renderControls(); }
+}
+function openControls() {
+  if (!$("stream").classList.contains("hidden")) {
+    if (menuOpen) closeMenu();
+    if (document.pointerLockElement) document.exitPointerLock();
+    releaseAll();
+    controlsOpen = true;
+    V.ctlPages = [];
+    show($("controls-over"), true);
+    renderControls();
+    const first = firstFocus($("controls-over"));
+    if (first && design() === "big") focusEl(first);
+  } else go("controls");
+}
+function closeControls() {
+  controlsOpen = false;
+  capture = null;
+  show($("controls-over"), false);
+}
+let OH = []; // what the buttons of the Controls over a game do
+function renderControls() {
+  if (controlsOpen) {
+    const keep = [H, HK];
+    H = [];
+    const html = design() === "big" ? bigControls(true) : deskControls(true);
+    OH = H;
+    [H, HK] = keep;
+    drawInto($("controls-over"), html);
+  } else if (V.place === "controls") draw();
+}
+const handlersOf = (e) => (e.closest("#controls-over") ? OH : H);
+setInterval(() => { if ((controlsOpen || V.place === "controls") && !capture && status) renderControls(); }, 1000);
+window.addEventListener("keydown", (event) => {
+  if (event.code !== "Escape" || !$("dialog").classList.contains("hidden")) return;
+  if (capture) { event.preventDefault(); event.stopImmediatePropagation(); capture = null; renderControls(); } else if (controlsOpen) { event.preventDefault(); event.stopImmediatePropagation(); closeControls(); }
+}, true);
+
+// ── Big screen ───────────────────────────────────────────────────────────────
+
+const glyph = (k) => `<b class="glyph${k.length > 1 ? " wide" : ""}">${k}</b>`;
+function hint(k, label, fn) {
+  if (fn && k !== "A" && k !== "B") HK[k] = fn;
+  const act = k === "A" ? () => activate(lastFocus) : k === "B" ? goBack : fn;
+  return `<button class="hint" tabindex="-1" ${act ? on(act) : ""}>${glyph(k)}${esc(label)}</button>`;
+}
+function bRow(r, first) {
+  const cls = "row" + (r.danger ? " danger" : "") + (r.waiting ? " waiting" : "");
+  const h = on(r.fn) + (r.adj ? ` data-adj="${H.push(r.adj) - 1}"` : "");
+  return `<button class="${cls}" data-key="${esc(r.k)}" ${first ? "data-first" : ""} ${r.d ? `data-d="${esc(r.d)}"` : ""} ${h}><span>${esc(r.l)}</span><span class="v">${esc(r.v || "")}${r.go ? " ›" : ""}</span></button>`;
+}
+const bRows = (rows) => rows.map((r, i) => bRow(r, i === 0)).join("");
+function bShell(inner, hints, bg) {
+  const c = consoleNow();
+  const tabs = PLACES.map((p) => `<button class="b-tab${p === V.place ? " on" : ""}" tabindex="-1" ${on(() => go(p))}>${PLACE_NAMES[p]}</button>`).join("");
+  return `${bg || ""}<div class="b-shell">
+<div class="b-top"><div class="b-tabsrow">${glyph("LB")}<div class="b-tabs">${tabs}</div>${glyph("RB")}</div>
+<div class="b-status"><span><i class="dot ${dotOf(c)}"></i>${esc(c ? c.name : "No console")}</span><b id="clock">${clockText()}</b><span class="avatar me">${esc(initial(myName()))}</span></div></div>
+${inner}
+<div class="hints">${hints}</div></div>`;
+}
+function bPage(crumb, title, desc, list, hints, extra) {
+  return bShell(`<div class="b-page"><div class="b-info"><div class="crumb">${esc(crumb)}</div><h1>${esc(title)}</h1><p>${esc(desc)}</p><p class="b-desc"></p>${extra || ""}</div><div class="b-list" data-scroll="list">${list}</div></div>`, hints);
+}
+function bigHome() {
+  const all = entries();
+  const recent = all.slice(0, 7);
+  if (!all.length) return bShell(emptyGames(), hint("≡", "Options", options));
+  const focused = recent.find((e) => e.g.id === V.focus) || recent[0];
+  const cards = recent.map((e, i) => `<button class="b-card" data-key="g:${esc(e.g.id)}" ${i === 0 ? "data-first" : ""} data-game="${esc(e.g.id)}" ${on(() => launchGame(e.g, e.console))}>${coverImg(e.g)}<span class="n">${esc(e.g.name)}</span></button>`).join("");
+  const more = `<button class="b-card more" data-key="all" ${on(() => go("library"))}><span class="box"><b>All games</b><small>${all.length}</small></span><span class="n">&nbsp;</span></button>`;
+  const hero = theme.art ? `<img id="b-hero" class="b-hero" src="${esc(heroOf(focused.g))}" alt=""><div class="b-fade"></div>` : "";
+  return bShell(`<div class="b-home"><div class="b-now" id="b-now">${homeInfo(focused)}</div><div class="b-strip" data-scroll="strip">${cards}${more}</div></div>`,
+    hint("A", focused.running ? "Continue" : "Play") + hint("X", "Close game", closeGame) + hint("Y", "Change player", () => go("players")) + hint("≡", "Options", options), hero);
+}
+function homeInfo(e) {
+  return `${e.running ? '<span class="tag">Running now</span>' : ""}<h1>${esc(e.g.name)}</h1><p>${esc(e.running ? playingText() : (ago(e.at) ? "Played " + ago(e.at).toLowerCase() : "Installed"))} · Xbox</p>`;
+}
+function emptyGames() {
+  const c = consoleNow();
+  const note = c ? ((status.gamesNote || {})[c.id] || "") : "";
+  const text = c ? (note || (c.power === "On" ? "Its list of games is on the way." : "The console has to be on or asleep (not fully shut down) for its games to show."))
+    : (status.consoleError || "Turn on remote features on your Xbox (Settings › Devices & connections › Remote features).");
+  return `<div class="empty"><h1>${esc(c ? `No games from ${c.name} yet` : "No console found")}</h1><p>${esc(text)}</p><div class="empty-rows">${c && c.power !== "On" ? bRow({ k: "wake", l: `Wake ${c.name}`, fn: () => wakeConsole() }, true) : ""}${bRow({ k: "look", l: "Look for consoles and games again", fn: refresh }, !c || c.power === "On")}</div></div>`;
+}
+function libraryList() {
+  let list = entries();
+  const q = V.q.trim().toLowerCase();
+  if (q) list = list.filter((e) => e.g.name.toLowerCase().includes(q));
+  if (V.libShow >= 2) list = [];
+  if (V.libSort === 1) list = [...list].sort((a, b) => a.g.name.localeCompare(b.g.name));
+  return list;
+}
+const SHOWS = ["everything", "installed", "not installed", "locked"];
+const SORTS = ["last played", "name"];
+const libEmpty = () => (V.libShow === 2 ? "Not available yet: games you own that are not installed will show here." : V.libShow === 3 ? "Not available yet: locked games will show here." : V.q.trim() ? `No game matches "${V.q.trim()}".` : "The console has to be on or asleep for its games to show.");
+function tile(e, first) {
+  return `<button class="tile" data-key="g:${esc(e.g.id)}" ${first ? "data-first" : ""} ${on(() => (design() === "big" ? launchGame(e.g, e.console) : openGame(e.g.id)))}>${coverImg(e.g)}<span class="n">${esc(e.g.name)}</span><span class="s">${esc(subOf(e))}</span></button>`;
+}
+function bigLibrary() {
+  const list = libraryList();
+  const total = entries().length;
+  return bShell(`<div class="b-head"><h1>Library</h1><span>Xbox · ${total} game${total === 1 ? "" : "s"} · sorted by ${SORTS[V.libSort]}${V.q.trim() ? ` · "${esc(V.q.trim())}"` : ""}</span></div>
+<div class="b-grid" data-scroll="grid">${list.map((e, i) => tile(e, i === 0)).join("") || `<p class="muted">${esc(libEmpty())}</p>`}</div>`,
+    hint("A", "Play") + hint("X", "Console: Xbox", pickConsole) + hint("Y", "Sort", () => { V.libSort = (V.libSort + 1) % SORTS.length; draw(true); }) + hint("≡", "Search", search) + hint("B", "Back"));
+}
+function whoList(size) {
+  const me = status.you && status.you.profile;
+  const people = [...(status.people || [])].sort((a, b) => (me && a.id === me.id ? -1 : me && b.id === me.id ? 1 : 0));
+  const slotOf = (name) => (status.players.find((p) => p.name === name) || {}).slot;
+  return people.map((p, i) => {
+    const mine = !!me && p.id === me.id;
+    const slot = slotOf(p.name);
+    const sub = [p.admin ? "Admin" : "", slot ? `player ${slot}` : (mine ? "" : "Not playing")].filter(Boolean).join(" · ") || "You";
+    return { p, mine, sub, i };
+  });
+}
+function bigPlayers() {
+  const items = whoList().map((w) => `<button class="who${w.mine ? " me" : ""}" data-key="w${esc(w.p.id)}" ${w.i === 0 ? "data-first" : ""} ${on(() => (w.mine ? go("home") : switchTo(w.p)))}><span class="face" style="--hue: ${hueOf(w.p.name)}">${esc(initial(w.p.name))}</span><span class="n">${esc(w.p.name)}</span><span class="s">${esc(w.sub)}</span></button>`).join("");
+  const guest = `<button class="who add" data-key="guest" ${on(() => notYet("Playing as a guest"))}><span class="face">+</span><span class="n">Guest</span><span class="s">Asks an admin first</span></button>`;
+  return bShell(`<div class="b-whohead"><h1>Who is playing?</h1><p>Each player gets a controller slot on the Xbox.</p></div><div class="b-who">${items}${guest}</div>`,
+    hint("A", "Choose") + hint("Y", "Add a profile", addProfile) + hint("B", "Back"));
+}
+function bigControls(over) {
+  const id = controlTab();
+  const pages = over ? V.ctlPages : V.pages;
+  const sub = pages[pages.length - 1];
+  const hints = hint("A", "Change") + hint("X", "Reset to default", resetControls) + hint("B", "Back");
+  let crumb = "";
+  let title = "Controls";
+  let desc = "One list. A on a row opens its choices.";
+  let rows;
+  if (sub === "buttons") { crumb = "Controls"; title = "Buttons"; desc = capture ? `Press the button for ${TARGET_NAMES[capture.target]}… (Esc cancels)` : `${padName(id)}. A on a row, then press the button to use.`; rows = bindRows(); }
+  else if (sub === "gyro") { crumb = "Controls"; title = "Gyro aiming"; desc = gyroNote || "Aim by moving the controller."; rows = gyroRows(); }
+  else {
+    rows = [{ k: "ctl", l: "Controller", v: padName(id), d: "Controller: pick which one these settings are for. Each controller, the keyboard and mouse, and touch keep their own.", go: true, fn: pickController },
+      { k: "buttons", l: "Buttons", v: isPad(id) ? (binds[id] ? "Changed" : "Default") : "", go: true, fn: () => { pages.push("buttons"); renderControls(); focusFirstIn(over); } },
+      ...stickRows(false),
+      { k: "gyro", l: "Gyro aiming", v: onOff(gyro.on), go: true, fn: () => { pages.push("gyro"); renderControls(); focusFirstIn(over); } }];
+    if (id === "kbm") rows.push(...mouseRows());
+    rows.push({ k: "sep", l: "Each controller here is its own player", v: onOff(separatePlayers), fn: toggleSeparate });
+  }
+  const body = `<div class="b-page"><div class="b-info"><div class="crumb">${esc(crumb)}</div><h1>${esc(title)}</h1><p>${esc(desc)}</p></div><div class="b-list" data-scroll="list">${bRows(rows)}</div></div>`;
+  return over ? `<div class="b-shell over-shell">${body}<div class="hints">${hints}</div></div>` : bShell(body, hints);
+}
+const focusFirstIn = (over) => { const root = over ? $("controls-over") : view; const e = root.querySelector("[data-first]"); if (e) focusEl(e); };
+function bigSettings() {
+  const p = page();
+  const hints = hint("A", "Open") + hint("B", "Back");
+  if (!p) {
+    return bPage("", "Settings", `Signed in as ${myName()}${status.admin ? " · Admin" : ""}`, bRows(SECTIONS().map(([k, l, v]) => ({ k, l, v, d: `${l}: ${SECTION_TEXT[k].charAt(0).toLowerCase()}${SECTION_TEXT[k].slice(1)}`, go: true, fn: () => open(k) }))), hints);
+  }
+  if (p === "people-form") return bPage("Settings › Profiles and access", "Profiles", "Edit a profile, or add one at the bottom.", '<div data-slot="box-people"></div>', hints);
+  if (p === "people") return bPage("Settings", "Profiles and access", SECTION_TEXT.people, bRows(peopleRows()), hints);
+  if (p === "turns") return bPage("Settings", "Play time and turns", SECTION_TEXT.turns, '<div data-slot="box-turns"></div>', hints);
+  if (p === "consoles") {
+    const rows = (status.consoles || []).map((c) => ({ k: "c" + c.id, l: c.name, v: `${c.type || "Xbox"} · ${powerText(c.power)}`, go: true, fn: () => open("console", c.id) }));
+    rows.push({ k: "addc", l: "Add a console", v: "", go: true, fn: addConsole });
+    return bPage("Settings", "Consoles", status.consoleError || SECTION_TEXT.consoles, bRows(rows), hints);
+  }
+  if (p === "console") {
+    const c = consoleById(V.arg);
+    if (!c) { V.pages.pop(); return bigSettings(); }
+    return bPage("Settings › Consoles", c.name, `${c.type || "Xbox"} · ${powerText(c.power)} · ${c.remotePlay ? "remote play ready" : "remote features are off"}.`, bRows(consoleRows(c)) + capNotes(), hint("A", "Change") + hint("B", "Back"));
+  }
+  if (p === "addons") return bPage("Settings", "Addons", SECTION_TEXT.addons, bRows([...ADDONS.map(([n, , inst]) => ({ k: n, l: n, v: inst ? "Installed" : "Not installed", go: true, fn: () => addonChosen(n) })), { k: "link", l: "Add an addon from a link", v: "", go: true, fn: () => notYet("Adding an addon from a link") }]),
+    hint("A", "Open") + hint("X", "Remove", () => toast("Xbox Remote Play is built in for now and cannot be removed yet.", true)) + hint("B", "Back"));
+  if (p === "servers") {
+    const rows = [{ k: "this", l: status.thisDevice ? "This device" : "This server", v: "Connected", go: true, fn: () => toast("This is the server in use.", true) }, ...serverRows(), { k: "adds", l: "Add a server", v: "Found on this network, or by address", go: true, fn: () => notYet("Adding other servers") }];
+    return bPage("Settings", "Servers", SECTION_TEXT.servers, bRows(rows) + (remoteOpen ? '<div data-slot="remote"></div>' : ""), hints);
+  }
+  if (p === "look") {
+    const e = entries();
+    const prev = `<div class="b-preview"><div class="eyebrow">Preview</div><div class="pc">${e.slice(0, 2).map((x, i) => coverImg(x.g, "cover" + (i ? "" : " ring"))).join("")}</div><div class="pb">Resume</div></div>`;
+    return bPage("Settings", "Look and themes", SECTION_TEXT.look, bRows(lookRows()), hint("A", "Change") + hint("B", "Back"), prev);
+  }
+  return bPage("Settings", "About ZeroPlay", ABOUT_TEXT, bRows(aboutRows()), hints);
+}
+function capNotes() {
+  const cap = status.capture;
+  if (!cap) return "";
+  const notes = [];
+  if (cap.note) notes.push(cap.note);
+  if (cap.active && cap.input) notes.push(`The card sends ${cap.input}. Right now: ${cap.fps ?? 0} frames a second.`);
+  notes.push("The picture and sound source is shared by every console for now.");
+  const help = !status.thisDevice && (cap.devices.length === 0 || cap.devices.some((d) => !d.reachable));
+  return `<p class="note">${esc(notes.join(" "))}</p>${help ? '<div data-slot="cap-help"></div>' : ""}`;
+}
+async function addConsole() {
+  const v = await ask({ title: "Add a console", text: "Xbox consoles on the signed-in Microsoft account show up by themselves once remote features are on (Settings › Devices & connections › Remote features). Other consoles come with their addon.",
+    options: [{ label: "Look for consoles now", value: "refresh" }, { label: "Addons", value: "addons" }, { label: "Close", value: null }] });
+  if (v === "refresh") refresh(); else if (v === "addons") go("settings", ["addons"]);
+}
+
+// Setup, the first time on a device: what to play, the look, who can connect.
+function wizardSteps() {
+  const s = status;
+  const connect = s.thisDevice
+    ? [["device", "Only this device", "Nothing is opened. The safest choice."], ["lan", "The home network", "Other devices at home can connect to this one."], ["out", "Outside the home with playit.gg", "Reach it from anywhere. Needs a free playit.gg account."]]
+    : [["lan", "The home network", "Devices at home connect to this server."], ["out", "Outside the home with playit.gg", "Reach it from anywhere. Needs a free playit.gg account."]];
+  if (!V.connect) V.connect = connect[0][0];
+  return [
+    { title: "What do you want to play?", desc: "Each console or service is an addon. You can add or remove them later in Settings.", next: "Next: the look",
+      checks: ADDONS.map(([n, d, inst]) => ({ k: n, l: n, d: d.split(". ")[0] + ".", on: inst, fn: () => (inst ? toast("Xbox Remote Play is built in.", true) : notYet(`The ${n} addon`)) })) },
+    { title: "Pick a look", desc: "You can change it any time in Settings.", next: "Next: who can connect", rows: lookRows(true) },
+    { title: "Who can connect?", desc: s.thisDevice ? "This device always works by itself. Open it and other devices can use it as their server." : "This server is reached from other devices.", next: "Finish", radio: true,
+      checks: connect.map(([k, l, d]) => ({ k, l, d, on: V.connect === k, fn: () => { if (k === "lan" && s.thisDevice) return notYet("Opening this device on the home network"); V.connect = k; draw(true); } })) },
+  ];
+}
+function wizardNext() {
+  if (V.wizard < 3) { V.wizard++; draw(true); focusFirst(); return; }
+  try { localStorage.setItem("zp-welcome", "done"); } catch {}
+  V.wizard = 0;
+  if (V.connect === "out") { remoteOpen = true; go("settings", ["servers"]); } else go("home");
+}
+function wizardBack() { if (V.wizard > 1) { V.wizard--; draw(true); focusFirst(); return true; } return false; }
+function bigWizard() {
+  const st = wizardSteps()[V.wizard - 1];
+  const dots = [1, 2, 3].map((i) => `<i class="${i === V.wizard ? "on" : ""}"></i>`).join("");
+  const items = st.rows ? bRows(st.rows)
+    : st.checks.map((c, i) => `<button class="row check${c.on ? " checked" : ""}" data-key="${esc(c.k)}" ${i === 0 ? "data-first" : ""} ${on(c.fn)}><i class="box"></i><span class="t"><b>${esc(c.l)}</b><small>${esc(c.d)}</small></span><span class="v">${c.on ? "Yes" : "No"}</span></button>`).join("");
+  return `<div class="b-shell"><div class="b-page wizard"><div class="b-info"><div class="logo">ZeroPlay</div><div class="dots">${dots}</div><div class="crumb">Step ${V.wizard} of 3</div><h1>${esc(st.title)}</h1><p>${esc(st.desc)}</p></div>
+<div class="b-list" data-scroll="list">${items}<div class="gap"></div>${bRow({ k: "next", l: st.next, v: "", go: true, fn: wizardNext })}</div></div><div class="hints">${hint("A", "Choose")}${hint("B", "Back")}</div></div>`;
+}
+function big() {
+  if (V.wizard) return bigWizard();
+  if (V.place === "library") return bigLibrary();
+  if (V.place === "players") return bigPlayers();
+  if (V.place === "controls") return bigControls(false);
+  if (V.place === "settings") return bigSettings();
+  return bigHome();
+}
+
+// ── Desktop ──────────────────────────────────────────────────────────────────
+
+const ICON_DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+const ICON_SEARCH = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
+const dBtn = (label, fn, cls) => `<button class="btn ${cls || ""}" ${on(fn)}>${esc(label)}</button>`;
+const dDrop = (label, fn, key) => `<button class="drop" ${key ? `data-key="${esc(key)}"` : ""} ${on(fn)}><span>${esc(label)}</span>${ICON_DOWN}</button>`;
+const dSwitch = (isOn, fn, label) => `<button class="switch${isOn ? " on" : ""}" role="switch" aria-checked="${isOn}" aria-label="${esc(label)}" ${on(fn)}><i></i></button>`;
+const dPanel = (title, body, extra) => `<section class="panel"><div class="panel-h"><span>${esc(title)}</span>${extra || ""}</div>${body}</section>`;
+function dRow(r) {
+  const control = r.sw !== undefined ? dSwitch(r.sw, r.fn, r.l) : r.kbd ? `<button class="kbd${r.waiting ? " waiting" : ""}" ${on(r.fn)}>${esc(r.v)}</button>` : r.go ? dDrop(r.v || "Open", r.fn) : r.btn ? dBtn(r.btn, r.fn) : `<button class="plain" ${on(r.fn)}>${esc(r.v || "")}</button>`;
+  return `<div class="prow" data-key="${esc(r.k)}"><span>${esc(r.l)}</span>${control}</div>`;
+}
+const dRows = (rows) => rows.map(dRow).join("");
+function dTop() {
+  const c = consoleNow();
+  const tabs = PLACES.slice(1).map((p) => `<button class="d-tab${(p === V.place || (p === "library" && V.place === "home")) ? " on" : ""}" ${on(() => go(p))}>${PLACE_NAMES[p]}</button>`).join("");
+  const profile = async () => {
+    const list = [{ label: "Switch player", value: "players" }];
+    if (document.fullscreenEnabled) list.push({ label: document.fullscreenElement ? "Leave full screen" : "Full screen", value: "full" });
+    list.push({ label: "Log out", value: "logout" }, { label: "Close", value: null });
+    const v = await ask({ title: myName() || "Profile", options: list });
+    if (v === "players") go("players"); else if (v === "full") toggleFullscreen(); else if (v === "logout") logOut();
+  };
+  return `<header class="d-top"><span class="logo">ZeroPlay</span><nav class="d-tabs">${tabs}</nav>
+<div class="d-right"><button class="chip" ${on(pickConsole)}><i class="dot ${dotOf(c)}"></i><span>${esc(c ? `${c.name} · ${powerText(c.power)}` : "No console")}</span>${ICON_DOWN}</button>
+<button class="chip who" ${on(profile)}><span class="avatar me">${esc(initial(myName()))}</span><span>${esc(myName())}</span>${ICON_DOWN}</button></div></header>`;
+}
+function dGameList() {
+  const all = entries();
+  const q = V.q.trim().toLowerCase();
+  const list = q ? all.filter((e) => e.g.name.toLowerCase().includes(q)) : all;
+  const item = (e) => `<button class="d-game${V.game === e.g.id ? " on" : ""}" data-key="l:${esc(e.g.id)}" ${on(() => openGame(e.g.id))}>${coverImg(e.g, "ico")}<span>${esc(e.g.name)}</span>${e.running ? '<i class="dot on"></i>' : ""}</button>`;
+  const running = list.filter((e) => e.running);
+  const rest = list.filter((e) => !e.running);
+  return `<aside class="d-side"><button class="d-game home${V.game ? "" : " on"}" ${on(() => { V.game = null; draw(true); })}><span>Home</span></button>
+<label class="d-search">${ICON_SEARCH}<input id="d-q" data-key="q" placeholder="Search" aria-label="Search games" value="${esc(V.q)}" autocomplete="off"></label>
+${dDrop("All consoles", pickConsole)}
+<div class="d-games" data-scroll="games">${running.length ? `<div class="d-group">Running</div>${running.map(item).join("")}` : ""}
+<div class="d-group">Installed · ${rest.length}</div>${rest.map(item).join("")}
+<div class="d-group">Not installed</div><div class="d-none">Not available yet</div></div></aside>`;
+}
+function openGame(id) { V.place = "library"; V.pages = []; V.game = id; draw(true); }
+function deskLibrary() {
+  const all = entries();
+  if (!all.length) return `<div class="d-body">${dGameList()}<div class="d-main pad">${emptyGames().replace(/class="row/g, 'class="btn')}</div></div>`;
+  const e = V.game && all.find((x) => x.g.id === V.game);
+  if (e) return `<div class="d-body">${dGameList()}${deskGame(e)}</div>`;
+  const first = all[0];
+  const recent = all.slice(1, 5).map((x) => tile(x)).join("");
+  const list = libraryList();
+  const wide = `<button class="d-wide" data-key="g:${esc(first.g.id)}" ${on(() => openGame(first.g.id))}><img src="${esc(heroOf(first.g))}" alt=""><span class="shade"></span><span class="t"><b>${esc(first.g.name)}</b><small>${esc(first.running ? `Running now · ${status.players.length} playing` : subOf(first))}</small></span><span class="go" ${on((el, ev) => { ev.stopPropagation(); launchGame(first.g, first.console); })}>${first.running ? "Continue" : "Play"}</span></button>`;
+  return `<div class="d-body">${dGameList()}<div class="d-main pad" data-scroll="main">
+<div class="d-label">Recent games</div><div class="d-recent">${wide}${recent}</div>
+<div class="d-labelrow"><span class="d-label">All games · ${all.length}</span><span class="tools">${dDrop(`Show: ${SHOWS[V.libShow]}`, () => { V.libShow = (V.libShow + 1) % SHOWS.length; draw(true); }, "show")}${dDrop(`Sort: ${SORTS[V.libSort]}`, () => { V.libSort = (V.libSort + 1) % SORTS.length; draw(true); }, "sort")}</span></div>
+<div class="d-grid">${list.map((x) => tile(x)).join("") || `<p class="muted">${esc(libEmpty())}</p>`}</div></div></div>`;
+}
+function deskGame(e) {
+  const c = consoleById(e.console);
+  const fact = (a, b) => `<div class="fact"><small>${esc(a)}</small><span>${esc(b)}</span></div>`;
+  const consoles = status.consoles || [];
+  const onConsole = consoles.length > 1 ? dDrop(`On: ${c ? c.name : "?"}`, pickConsole) : `<span class="chip still"><span>On: ${esc(c ? c.name : "?")}</span></span>`;
+  return `<div class="d-main" data-scroll="main"><div class="d-hero">${theme.art && heroOf(e.g) ? `<img src="${esc(heroOf(e.g))}" alt="">` : ""}<span class="shade"></span><h1>${esc(e.g.name)}</h1></div>
+<div class="d-bar"><button class="playbtn" data-key="play" ${on(() => launchGame(e.g, e.console))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>${e.running ? "Continue" : "Play"}</button>
+${fact("Status", e.running ? `Running · ${status.players.length} playing` : "Installed")}${fact("Last played", e.running ? "Today" : (ago(e.at) || "Not through ZeroPlay yet"))}${fact("Play time here", "Not counted yet")}
+<span class="tools">${onConsole}${dBtn("Controls", () => go("controls"))}${e.running ? dBtn("Close game", closeGame) : ""}</span></div>
+<div class="d-cols"><div class="grow">${dPanel("Activity", `<div class="prow"><span>Who played and when</span><span class="muted">Not available yet</span></div>`)}</div>
+<div class="fixed">${dPanel("About", `<div class="prow"><span>Console</span><span class="muted">${esc(c ? (c.type || "Xbox") : "")}</span></div><div class="prow"><span>Addon</span><span class="muted">Xbox Remote Play</span></div><div class="prow"><span>Installed</span><span class="muted">Yes</span></div>`)}</div></div></div>`;
+}
+function deskPlayers() {
+  const cards = whoList().map((w) => `<div class="pcard${w.mine ? " me" : ""}"><span class="face" style="--hue: ${hueOf(w.p.name)}">${esc(initial(w.p.name))}</span><div class="grow"><b>${esc(w.p.name)}</b><small>${esc(w.sub)}</small></div>${w.mine ? '<span class="btn accent still">This is me</span>' : dBtn("Switch to", () => switchTo(w.p))}</div>`).join("");
+  return `<div class="d-main pad"><div class="d-title"><h1>Who is playing?</h1><p>Each player gets a controller slot on the Xbox. Passwords are only asked away from home.</p></div>
+<div class="pgrid">${cards}<button class="pcard add" ${on(addProfile)}>+ Add a profile</button></div></div>`;
+}
+function deskControls(over) {
+  const id = controlTab();
+  const tabs = controlTabs().map((t) => `<button class="pilltab${t === id ? " on" : ""}" ${on(() => { V.ctl = t; capture = null; renderControls(); })}>${esc(padName(t))}</button>`).join("");
+  const left = dPanel(id === "kbm" ? "Keys" : id === "touch" ? "Touch" : (capture ? `Press the button for ${TARGET_NAMES[capture.target]}… (Esc cancels)` : "Buttons (click one, then press the button to use)"), dRows(bindRows()));
+  const soon = (l) => ({ k: l, l, v: "Not available yet", fn: () => notYet(l) });
+  const right = id === "kbm"
+    ? dPanel("Mouse", dRows([soon("Mouse mode"), ...mouseRows(), soon("Stop when the mouse stops")])) + dPanel("Layouts", dRows([soon("Layout"), soon("Switch layout key"), soon("Different for this game")]))
+    : dPanel("Sticks and triggers", dRows(stickRows(true))) + dPanel("Gyro aiming", dRows(gyroRows()) + (gyroNote ? `<p class="note">${esc(gyroNote)}</p>` : ""));
+  return `<div class="d-main pad${over ? " over-shell" : ""}" data-scroll="main"><div class="d-labelrow"><span class="tools">${tabs}</span><span class="tools">${dBtn("Each controller its own player: " + onOff(separatePlayers), toggleSeparate)}${dBtn("Reset to default", resetControls)}${over ? dBtn("Back to the game", closeControls, "accent") : ""}</span></div>
+<div class="d-two"><div>${left}</div><div class="stack">${right}</div></div></div>`;
+}
+function deskSettings() {
+  const cur = V.pages[0] || "consoles";
+  const nav = SECTIONS().map(([k, l]) => `<button class="d-sec${k === cur ? " on" : ""}" ${on(() => { V.pages = [k]; draw(true); })}>${esc(l)}</button>`).join("");
+  let body = "";
+  const a = status.admin;
+  if (cur === "people" && a) {
+    if (page() === "people-form") body = dPanel("Profiles", '<div class="slotpad" data-slot="box-people"></div>', dBtn("Done", back));
+    else {
+      const person = (name, sub, right) => `<div class="prow person"><span class="face" style="--hue: ${hueOf(name)}">${esc(initial(name))}</span><div class="grow"><b>${esc(name)}</b><small>${esc(sub)}</small></div>${right}</div>`;
+      const waiting = [...a.requests.map((r) => person(r.name, "Asks for access", dBtn("Approve", () => send({ t: "adminAnswer", id: r.id, approve: true }), "accent") + dBtn("Decline", () => send({ t: "adminAnswer", id: r.id, approve: false })))),
+        ...(a.timeRequests || []).map((r) => person(r.name, `Asks for ${r.minutes} more minutes`, dBtn("Give time", () => send({ t: "adminAnswerTime", id: r.id, approve: true }), "accent") + dBtn("No", () => send({ t: "adminAnswerTime", id: r.id, approve: false }))))].join("");
+      const rows = peopleRows();
+      body = (waiting ? dPanel("Waiting for approval", waiting) : "") + dPanel("Profiles", rows.filter((r) => r.person).map((r) => person(r.l, r.v, dBtn("Edit", r.fn))).join(""), dBtn("Add a profile", addProfile))
+        + dPanel("Access", dRows(rows.filter((r) => r.k === "allow")));
+    }
+  } else if (cur === "turns" && a) body = dPanel("Play time and turns", '<div class="slotpad" data-slot="box-turns"></div>');
+  else if (cur === "addons") body = dPanel("Addons", ADDONS.map(([n, d, inst]) => `<div class="prow person"><i class="dot ${inst ? "on" : ""}"></i><div class="grow"><b>${esc(n)}</b><small>${esc(d)}</small></div>${inst ? dBtn("Set up consoles", () => { V.pages = ["consoles"]; draw(true); }) + dBtn("Microsoft account", () => addonChosen(n)) : dBtn("Install", () => addonChosen(n), "accent")}</div>`).join(""), dBtn("Add from a link", () => notYet("Adding an addon from a link")));
+  else if (cur === "servers") {
+    body = dPanel("In use", `<div class="prow person"><i class="dot on"></i><div class="grow"><b>${status.thisDevice ? "This device" : "This server"}</b><small>${status.thisDevice ? "Built into the app · starts with it" : esc(`Runs at home · ${location.host}`)}</small></div><span class="tagpill">Connected</span></div>${dRows(serverRows())}${remoteOpen ? '<div class="slotpad" data-slot="remote"></div>' : ""}`)
+      + dPanel("Other servers", '<div class="prow"><span class="muted">None added</span></div>', dBtn("Add a server", () => notYet("Adding other servers"))) + `<p class="note">${esc(SECTION_TEXT.servers)}</p>`;
+  } else if (cur === "look") {
+    const bg = theme.follow ? "" : theme.bg;
+    body = dPanel("Background", `<div class="bgs">${BGS.map(([k, n, c, t]) => `<button class="bgtile${k === bg ? " on" : ""}" style="background: ${c}; color: ${t}" ${on(() => setTheme({ bg: k, follow: false }))}>${n}</button>`).join("")}</div>`)
+      + dPanel("Accent colour", `<div class="swatches">${ACCENTS.map(([c, n]) => `<button class="sw${c.toLowerCase() === theme.accent.toLowerCase() ? " on" : ""}" style="background: ${c}" aria-label="${n}" title="${n}" ${on(() => setTheme({ accent: c }))}></button>`).join("")}<i class="sep"></i>${dBtn("Own colour…", ownColour)}</div>`)
+      + dPanel("More", dRows(lookRows().filter((r) => !["bg", "acc", "own"].includes(r.k)))) + `<p class="note">${esc(SECTION_TEXT.look)}</p>`;
+  } else if (cur === "about") body = dPanel("About ZeroPlay", dRows(aboutRows())) + `<p class="note">${esc(ABOUT_TEXT)}</p>`;
+  else {
+    const consoles = status.consoles || [];
+    const sel = consoleById(V.arg) || consoleNow() || consoles[0];
+    const items = consoles.map((c) => `<div class="prow person${sel && c.id === sel.id ? " on" : ""}"><i class="dot ${dotOf(c)}"></i><button class="grow plainbtn" ${on(() => { V.arg = c.id; draw(true); })}><b>${esc(c.name)}</b><small>${esc(`${c.type || "Xbox"} · ${powerText(c.power)}${c.remotePlay ? " · remote play ready" : ""}`)}</small></button>${dBtn("Open Xbox Home", () => consoleRows(c).find((r) => r.k === "home").fn())}${c.power !== "On" ? dBtn("Wake", () => wakeConsole(c.id)) : ""}</div>`).join("") || `<div class="prow"><span class="muted">${esc(status.consoleError || "No consoles found.")}</span></div>`;
+    body = dPanel("Consoles", items, dBtn("Add a console", addConsole)) + (sel ? dPanel(`${sel.name}: picture and sound`, dRows(consoleRows(sel).filter((r) => r.k !== "home")) + capNotes()) : "");
+  }
+  return `<div class="d-set"><nav class="d-secs">${nav}</nav><div class="d-panels" data-scroll="panels">${body}</div></div>`;
+}
+function deskWizard() {
+  const st = wizardSteps()[V.wizard - 1];
+  const dots = [1, 2, 3].map((i) => `<i class="${i === V.wizard ? "on" : ""}"></i>`).join("");
+  let content;
+  if (st.rows) {
+    content = `<div class="eyebrow">Background</div><div class="bgs">${BGS.map(([k, n, c, t]) => `<button class="bgtile${k === theme.bg ? " on" : ""}" style="background: ${c}; color: ${t}" ${on(() => setTheme({ bg: k, follow: false }))}>${n}</button>`).join("")}</div>
+<div class="eyebrow">Accent colour</div><div class="swatches">${ACCENTS.map(([c, n]) => `<button class="sw${c.toLowerCase() === theme.accent.toLowerCase() ? " on" : ""}" style="background: ${c}" aria-label="${n}" ${on(() => setTheme({ accent: c }))}></button>`).join("")}</div>`;
+  } else content = st.checks.map((c) => `<button class="opt${c.on ? " on" : ""}${st.radio ? " radio" : ""}" ${on(c.fn)}><i class="mark"></i><span><b>${esc(c.l)}</b><small>${esc(c.d)}</small></span></button>`).join("");
+  return `<div class="d-wizard"><div class="card"><div class="top"><span class="logo">ZeroPlay</span><span class="dots">${dots}</span></div><h1>${esc(st.title)}</h1><p>${esc(st.desc)}</p><div class="content">${content}</div>
+<div class="foot">${V.wizard > 1 ? dBtn("Back", wizardBack) : "<span></span>"}${dBtn(V.wizard === 3 ? "Finish" : "Next", wizardNext, "accent")}</div></div></div>`;
+}
+function desk() {
+  if (V.wizard) return deskWizard();
+  const nav = `<nav class="d-bottom">${PLACES.slice(1).map((p) => `<button class="${(p === V.place || (p === "library" && V.place === "home")) ? "on" : ""}" ${on(() => go(p))}>${PLACE_NAMES[p]}</button>`).join("")}</nav>`;
+  const body = V.place === "players" ? deskPlayers() : V.place === "controls" ? deskControls(false) : V.place === "settings" ? deskSettings() : deskLibrary();
+  return `<div class="d-app">${dTop()}${body}${nav}</div>`;
+}
+
+// ── Drawing ──────────────────────────────────────────────────────────────────
+
+const SLOTS = ["box-people", "box-turns", "remote", "cap-help"];
+let lastHtml = "";
+let lastFocus = null;
+const clockText = () => { const now = new Date(); return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`; };
+// Puts new markup into a box without losing the focus or the scrolling it had.
+function drawInto(box, html) {
+  const active = document.activeElement;
+  const key = active && box.contains(active) ? active.dataset.key : null;
+  const caret = key === "q" ? active.selectionStart : null;
+  const scrolls = [...box.querySelectorAll("[data-scroll]")].map((e) => [e.dataset.scroll, e.scrollTop, e.scrollLeft]);
+  for (const id of SLOTS) { const e = $(id); if (box.contains(e)) $("keep").append(e); }
+  box.innerHTML = html;
+  for (const slot of box.querySelectorAll("[data-slot]")) { const e = $(slot.dataset.slot); e.classList.remove("hidden"); slot.append(e); }
+  for (const [name, top, left] of scrolls) { const e = box.querySelector(`[data-scroll="${name}"]`); if (e) { e.scrollTop = top; e.scrollLeft = left; } }
+  if (key) {
+    const again = [...box.querySelectorAll("[data-key]")].find((e) => e.dataset.key === key);
+    const target = again && (again.matches("button, input") ? again : again.querySelector("button"));
+    if (target) { target.focus({ preventScroll: true }); if (caret !== null && target.setSelectionRange) target.setSelectionRange(caret, caret); }
+  }
+}
+function draw(force) {
+  if (!status || $("home").classList.contains("hidden")) return;
+  const d = design();
+  const saveH = H;
+  const saveHK = HK;
+  H = [];
+  HK = {};
+  const html = d === "big" ? big() : desk();
+  if (!force && html === lastHtml) { H = saveH; HK = saveHK; return; }
+  lastHtml = html;
+  drawInto(view, html);
+  if (d === "big") ensureFocus();
+}
+document.addEventListener("click", (event) => {
+  const e = event.target.closest && event.target.closest("[data-h]");
+  if (!e) return;
+  const fn = handlersOf(e)[Number(e.dataset.h)];
+  if (fn) fn(e, event);
+});
+document.addEventListener("mousedown", (event) => { if (event.target.closest && event.target.closest(".hint, .b-tab")) event.preventDefault(); });
+view.addEventListener("input", (event) => { if (event.target.id === "d-q") { V.q = event.target.value; draw(true); } });
+// Home, big screen: the picture and the title follow the game that has the focus.
+document.addEventListener("focusin", (event) => {
+  const e = event.target;
+  if (!e.matches || e.matches(".hint")) return;
+  lastFocus = e;
+  const descBox = e.closest(".b-page") && e.closest(".b-page").querySelector(".b-desc");
+  if (descBox) descBox.textContent = e.dataset.d || "";
+  if (!e.matches(".b-card")) return;
+  const found = e.dataset.game && entries().find((x) => x.g.id === e.dataset.game);
+  V.focus = e.dataset.game || null;
+  const hero = $("b-hero");
+  if (hero) hero.style.opacity = found && heroOf(found.g) ? "" : "0";
+  if (hero && found && heroOf(found.g)) hero.src = heroOf(found.g);
+  if (found && $("b-now")) $("b-now").innerHTML = homeInfo(found);
+  const a = view.querySelector(".hints .hint");
+  if (a) a.lastChild.textContent = !found ? "Open" : found.running ? "Continue" : "Play";
+  if (!found && $("b-now")) $("b-now").innerHTML = `<h1>All games</h1><p>${entries().length} in the library</p>`;
+});
+
+// ── Moving around with a controller, a remote or the arrow keys ──────────────
+// Where the focus goes is decided by js-spatial-navigation. Every big screen
+// page is one row, one list or one grid, so it is told about a single group.
+
+function scopeRoot() {
+  if (!$("dialog").classList.contains("hidden")) return $("dialog");
+  if (controlsOpen) return $("controls-over");
+  if (menuOpen) return null;
+  if (!$("home").classList.contains("hidden")) return view;
+  for (const name of ["login", "setup", "signin", "waking", "notsetup"]) if (!$(name).classList.contains("hidden")) return $(name);
+  return null;
+}
+const FOCUSABLE = "button, a[href], input, select, textarea";
+const inScope = (e) => { const root = scopeRoot(); return !!root && root.contains(e) && !e.matches(".hint, .b-tab") && e.tabIndex !== -1 && e.getClientRects().length > 0; };
+const focusables = (root) => [...root.querySelectorAll(FOCUSABLE)].filter((e) => !e.disabled && inScope(e));
+const isTextField = (e) => !!e && e.matches && e.matches('input:not([type="checkbox"]):not([type="color"]):not([type="range"]), textarea');
+function firstFocus(root) {
+  if (!root) return null;
+  const list = focusables(root);
+  const touch = window.matchMedia("(pointer: coarse)").matches;
+  return (touch ? list.find((e) => !isTextField(e)) : list[0]) || null;
+}
+function focusEl(e) {
+  if (!e) return;
+  e.focus({ preventScroll: true });
+  e.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+}
+function ensureFocus() {
+  const root = scopeRoot();
+  if (!root || (root === view && design() !== "big")) return;
+  const active = document.activeElement;
+  if (active && active !== document.body && root.contains(active) && active.getClientRects().length > 0) return;
+  const first = (root === view && (lastFocus && lastFocus.isConnected && inScope(lastFocus) ? lastFocus : view.querySelector("[data-first]"))) || firstFocus(root);
+  if (first) first.focus({ preventScroll: true });
+}
+SpatialNavigation.init();
+SpatialNavigation.pause(); // it listens to nothing itself: keys and controller are passed to it from here
+SpatialNavigation.set({ navigableFilter: inScope, straightOverlapThreshold: 0.3 });
+SpatialNavigation.add({ id: "all", selector: FOCUSABLE });
+function moveFocus(dir) {
+  const root = scopeRoot();
+  if (!root) return false;
+  const from = document.activeElement;
+  if (!from || from === document.body || !inScope(from)) { focusEl((root === view && view.querySelector("[data-first]")) || firstFocus(root)); return true; }
+  if ((dir === "left" || dir === "right") && from.dataset.adj) { handlersOf(from)[Number(from.dataset.adj)](dir === "right" ? 1 : -1); return true; }
+  if (!SpatialNavigation.move(dir)) return false;
+  const now = document.activeElement;
+  if (now && now !== from) now.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  return true;
+}
+function activate(e) {
+  if (!e || e === document.body) return;
+  if (e.matches("select")) {
+    if (!e.options.length) return;
+    e.selectedIndex = (e.selectedIndex + 1) % e.options.length;
+    e.dispatchEvent(new Event("change", { bubbles: true }));
+    return;
+  }
+  if (isTextField(e)) return;
+  e.click();
+}
+function goBack() {
+  if (!$("dialog").classList.contains("hidden")) { closeDialog(null); return true; }
+  if (controlsOpen) {
+    if (capture) { capture = null; renderControls(); } else if (V.ctlPages.length) { V.ctlPages.pop(); renderControls(); focusFirstIn(true); } else closeControls();
+    return true;
+  }
+  if (!$("home").classList.contains("hidden")) {
+    if (V.wizard) return wizardBack();
+    if (V.place === "controls" && capture) { capture = null; renderControls(); return true; }
+    return back();
+  }
+  if (!$("waking").classList.contains("hidden")) { send({ t: "stop" }); return true; }
+  return false;
+}
+function stepPlace(step) {
+  if ($("home").classList.contains("hidden") || !$("dialog").classList.contains("hidden") || V.wizard) return;
+  go(PLACES[(PLACES.indexOf(V.place) + step + PLACES.length) % PLACES.length]);
+}
+// X, Y and ≡: what the hint bar of the page says they do.
+function pressHint(g) {
+  if (controlsOpen && g === "X" && $("dialog").classList.contains("hidden")) { resetControls(); return true; }
+  if (!$("dialog").classList.contains("hidden") || $("home").classList.contains("hidden")) return false;
+  if (g === "LB" || g === "RB") { stepPlace(g === "LB" ? -1 : 1); return true; }
+  if (HK[g]) { HK[g](); return true; }
+  return false;
+}
+window.addEventListener("keydown", (event) => {
+  const dialogOpen = !$("dialog").classList.contains("hidden");
+  const inStream = !$("stream").classList.contains("hidden");
+  const dir = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" }[event.key];
+  if (!dialogOpen && !controlsOpen && inStream) {
+    if (!menuOpen) return;
+    const items = menuItems();
+    const adjust = items[menuIndex] && items[menuIndex].dataset.adjust;
+    if (dir === "down" || dir === "up") { event.preventDefault(); menuIndex = (menuIndex + (dir === "down" ? 1 : items.length - 1)) % items.length; renderMenu(); }
+    else if (event.key === "Enter" && items[menuIndex]) { event.preventDefault(); items[menuIndex].click(); }
+    else if (adjust && (dir === "left" || dir === "right")) { event.preventDefault(); if (adjust === "volume") changeVolume(dir === "right" ? 10 : -10); else stepQuality(dir === "right" ? 1 : -1); }
+    return;
+  }
+  if (capture) return;
+  const target = event.target;
+  const typing = isTextField(target);
+  // On desktop the arrow keys are left alone, except in a question.
+  const arrows = dialogOpen || controlsOpen || design() === "big" || $("home").classList.contains("hidden");
+  if (dir && arrows) {
+    if (typing && (dir === "left" || dir === "right") && target.value) return;
+    if (target.matches && target.matches("select") && (dir === "up" || dir === "down")) return;
+    event.preventDefault();
+    moveFocus(dir);
+    return;
+  }
+  if (event.key === "Enter" && target.matches && target.matches('input[type="checkbox"]')) { event.preventDefault(); target.click(); return; }
+  if (event.key === "Enter" && target === $("dialog-input")) { event.preventDefault(); closeDialog("ok"); return; }
+  if (event.key === "Escape" || (event.key === "Backspace" && !typing)) { if (goBack()) event.preventDefault(); return; }
+  if (typing || event.ctrlKey || event.metaKey || event.altKey || design() !== "big") return;
+  const g = { PageUp: "LB", PageDown: "RB", x: "X", y: "Y", ContextMenu: "≡", m: "≡" }[event.key];
+  if (g && pressHint(g)) event.preventDefault();
+});
+// Clicking out of the app and back keeps what was selected.
+window.addEventListener("focus", () => setTimeout(ensureFocus, 0));
+
+// ── In a game ────────────────────────────────────────────────────────────────
+
+const QUALITY_SHORT = { max: "Max", high: "High", medium: "Medium", low: "Low" };
+function stepQuality(step) {
+  const allowed = allowedQualities();
+  const i = allowed.indexOf(currentQuality());
+  const next = allowed[Math.max(0, Math.min(allowed.length - 1, (i < 0 ? 0 : i) - step))]; // "Max" is first
+  if (!next || next === currentQuality()) return;
+  send({ t: "quality", quality: next });
+  toast(`Picture quality: ${QUALITY_NAMES[next]}. The picture comes back in a few seconds.`, true);
+}
+const menuValue = (id, text) => { $(id).querySelector(".value").textContent = text; };
+function controlsName() { const pad = readPads()[0]; return pad ? padName(pad.id) : "Keyboard and mouse"; }
+function renderMenu() {
+  if (!status) return;
+  const title = status.stream.title || status.stream.consoleName || "Xbox";
+  $("menu-title").textContent = title;
+  $("gb-title").textContent = title;
+  const game = entries().find((e) => e.running);
+  $("menu-art").style.backgroundImage = game && artOf(game.g) ? `url("${artOf(game.g)}")` : "";
+  show($("menu-art"), !!(game && artOf(game.g)));
+  $("menu-chips").replaceChildren(...status.players.map((p) => el("span", { className: "avatar p" + p.slot, textContent: initial(p.name), title: `P${p.slot} ${p.name}` })),
+    el("span", { textContent: `${status.players.length} playing${status.watching.length ? ` · ${status.watching.length} watching` : ""}` }));
+  if (!watchSince) watchSince = Date.now();
+  const minutes = Math.floor((Date.now() - watchSince) / 60000);
+  $("menu-players").textContent = `${status.stream.consoleName || "Xbox"} · ${minutes < 1 ? "under a minute" : minutes === 1 ? "1 minute" : minutes + " minutes"}`;
+  const turns = status.turns || {};
+  const turnText = !turns.enabled || !turns.optedIn ? "" : turns.inControl ? (turns.secondsLeft != null ? `Your turn: ${clock(turnLeft())} left` : "Your turn (nobody waiting)") : turns.waiting ? `In line: number ${turns.waiting}` : "";
+  show($("menu-turn"), !!turnText);
+  $("menu-turn").textContent = turnText;
+  $("menu-clock").textContent = clockText();
+  menuValue("m-players", `${status.players.length} playing`);
+  menuValue("m-volume", muted ? "Muted" : volume + "%");
+  menuValue("m-quality", QUALITY_SHORT[currentQuality()] || currentQuality());
+  menuValue("m-controls", controlsName());
+  menuValue("m-record", recorder ? clock(recordSeconds()) : "Off");
+  $("gb-players").textContent = `Players · ${status.players.length}`;
+  $("gb-quality").textContent = `Quality: ${QUALITY_SHORT[currentQuality()] || currentQuality()}`;
+  $("gb-record").textContent = recorder ? `Recording ${clock(recordSeconds())}` : "Record";
+  $("gb-volume").value = muted ? 0 : volume;
+  show($("stats"), statsOn && !menuOpen);
+  const items = menuItems();
+  if (menuIndex >= items.length) menuIndex = items.length - 1;
+  items.forEach((item, i) => item.classList.toggle("active", i === menuIndex));
+  if (menuOpen && items[menuIndex]) items[menuIndex].scrollIntoView({ block: "nearest" });
+}
+let barPinned = false;
+function showBar(pin) { if (pin !== undefined) barPinned = pin; show($("gamebar"), true); renderMenu(); }
+function hideBar() { barPinned = false; show($("gamebar"), false); }
+// Big screen: the full menu. Desktop: the slim bar at the top.
+function openMenu() {
+  if (document.pointerLockElement) document.exitPointerLock();
+  releaseAll();
+  if (design() === "desk") { if (barPinned) hideBar(); else showBar(true); return; }
+  menuOpen = true;
+  menuIndex = 0;
+  show($("menu"), true);
+  renderMenu();
+}
+function closeMenu() {
+  menuOpen = false;
+  show($("menu"), false);
+  hideBar();
+  renderMenu();
+}
+$("stream").addEventListener("mousemove", (event) => {
+  if (design() !== "desk" || menuOpen || document.pointerLockElement) return;
+  if (event.clientY < 12) showBar(); else if (!barPinned && event.clientY > 90) show($("gamebar"), false);
+});
+$("video").addEventListener("mousedown", () => hideBar());
+for (const b of document.querySelectorAll("#gamebar [data-m]")) b.onclick = () => $(b.dataset.m).click();
+$("gb-full").onclick = toggleFullscreen;
+$("gb-volume").oninput = () => { muted = false; volume = Number($("gb-volume").value); applyAudio(); renderMenu(); };
+menuItems().forEach((item, i) => item.addEventListener("pointerenter", () => { if (menuOpen) { menuIndex = i; renderMenu(); } }));
+$("m-resume").onclick = closeMenu;
+$("m-players").onclick = async () => {
+  const turns = status.turns || {};
+  const list = [];
+  if (turns.enabled) list.push({ label: "Take turns", note: turns.optedIn ? "On" : "Off", value: "turns" });
+  if (turns.enabled && turns.inControl && turns.secondsLeft != null && !turns.askedForTime) list.push({ label: "Ask for more time", value: "time" });
+  list.push({ label: "Each controller here is its own player", note: onOff(separatePlayers), value: "separate" }, { label: "Close", value: null });
+  const names = status.players.map((p) => `P${p.slot} ${p.name}`).join(", ");
+  const v = await ask({ title: "Players and turns", text: `${names || "Nobody is playing yet"}${status.watching.length ? ` · ${status.watching.length} watching` : ""}${turns.enabled ? "" : " · An admin can turn on turns in Settings."}`, options: list });
+  if (v === "turns") send({ t: "turns", on: !turns.optedIn }); else if (v === "time") send({ t: "requestTime" }); else if (v === "separate") toggleSeparate();
+};
+$("m-volume").onclick = () => { muted = !muted; applyAudio(); renderMenu(); };
+$("m-quality").onclick = async () => {
+  const now = currentQuality();
+  const list = allowedQualities().map((q) => ({ label: QUALITY_NAMES[q], note: q === now ? "Now" : "", value: q }));
+  list.push({ label: "Show stats while playing", note: onOff(statsOn), value: "stats" });
+  if (document.fullscreenEnabled) list.push({ label: document.fullscreenElement ? "Leave full screen" : "Full screen", value: "full" });
+  list.push({ label: "Close", value: null });
+  const v = await ask({ title: "Picture quality", text: "One setting for everyone playing. Changing it restarts the picture for a few seconds.", options: list });
+  if (v === "stats") { statsOn = !statsOn; localStorage.setItem("zp-stats", statsOn ? "on" : "off"); }
+  else if (v === "full") toggleFullscreen();
+  else if (v && v !== now) { send({ t: "quality", quality: v }); toast(`Picture quality: ${QUALITY_NAMES[v]}. The picture comes back in a few seconds.`, true); }
+  renderMenu();
+};
+$("m-controls").onclick = openControls;
+$("m-record").onclick = () => { if (recorder) stopRecording(); else startRecording(); renderMenu(); };
+$("m-home").onclick = () => { closeMenu(); wantWatch = false; stopWatching(); onStatus(status); };
+$("m-end").onclick = closeGame;
+// Three fingers on the picture open the menu on a touch screen.
+$("stream").addEventListener("touchstart", (event) => { if (event.touches.length === 3 && !menuOpen) { event.preventDefault(); openMenu(); } }, { passive: false });
+$("btn-cancel").onclick = () => send({ t: "stop" });
+
+// ── Starting up ──────────────────────────────────────────────────────────────
+
+// Home is drawn again whenever the server says something changed.
+function renderHome() {
+  if (!status) return;
+  const consoles = status.consoles || [];
+  if (!consoles.find((c) => c.id === selected)) {
+    const liveId = status.stream.state === "live" && status.stream.consoleId;
+    selected = liveId || (consoles.find((c) => c.remotePlay) || consoles[0] || {}).id || null;
+  }
+  document.body.classList.toggle("is-admin", !!status.admin || !status.setupDone);
+  if (!V.wizard && !localStorage.getItem("zp-welcome") && status.you && status.you.profile) V.wizard = 1;
+  draw();
+}
+function applyLayer() {}
+function tick() {
+  const text = clockText();
+  if ($("clock")) $("clock").textContent = text;
+  if (menuOpen || !$("gamebar").classList.contains("hidden")) renderMenu();
+  if (!$("home").classList.contains("hidden")) draw();
+}
+setInterval(tick, 10000);
+{
+  const drawWaking = renderWaking;
+  renderWaking = function (stream) {
+    drawWaking(stream);
+    const launched = lastLaunched && Date.now() - lastLaunched.at < 120000 ? lastLaunched.game : null;
+    $("waking-bg").style.backgroundImage = launched && theme.art && heroOf(launched) ? `url("${heroOf(launched)}")` : "";
+  };
+}
+
+// Opened from another app: "#session=…" hands over its sign-in; "?play=1&console=…" goes straight to the stream.
+let autoPlay = false;
+async function fromApp() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const token = hash.get("session");
+  if (token) {
+    try { await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) }); } catch {}
+  }
+  const query = new URLSearchParams(location.search);
+  if (query.get("console")) selected = query.get("console");
+  if (query.has("play")) autoPlay = true;
+  if (token || query.has("play") || query.has("console")) history.replaceState(null, "", location.pathname);
+}
 applyTheme();
+fromApp().finally(checkAccess);

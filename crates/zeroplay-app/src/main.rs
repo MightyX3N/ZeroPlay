@@ -6,6 +6,8 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod pads;
+mod update;
 mod window;
 
 use std::net::{SocketAddr, TcpListener};
@@ -30,6 +32,24 @@ fn run() -> Result<()> {
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("making {}", data_dir.display()))?;
 
+    // Asked now: after an update this program's file has another name, and the new version has this one.
+    let program = std::env::current_exe();
+    let host = zeroplay_server::host::Host::new();
+    let restart = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let restart = restart.clone();
+        host.on_restart(move || {
+            restart.store(true, std::sync::atomic::Ordering::SeqCst);
+            window::close();
+        });
+    }
+    if let Ok(exe) = &program {
+        update::start(host.clone(), exe.clone());
+    }
+
+    // Kept until the app closes.
+    let _pads = pads::start(host.clone());
+
     let config = Config {
         // This device only: nothing outside it can reach the page.
         http_addr: SocketAddr::from(([127, 0, 0, 1], free_port(PORT)?)),
@@ -37,6 +57,7 @@ fn run() -> Result<()> {
         data_dir: data_dir.join("server"),
         rtc_ports: (50000..=50009).collect(),
         discoverable: false,
+        host: Some(host.clone()),
     };
 
     let (address, started) = std::sync::mpsc::channel::<Result<SocketAddr>>();
@@ -73,6 +94,12 @@ fn run() -> Result<()> {
 
     let _ = stop.send(());
     let _ = server.join();
+    // Asked for by the page after an update: the same program file, now the new version.
+    if restart.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Ok(exe) = program {
+            let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn();
+        }
+    }
     shown
 }
 

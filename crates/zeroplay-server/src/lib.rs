@@ -9,6 +9,7 @@ mod access;
 mod app;
 mod capture;
 pub mod config;
+pub mod host;
 mod control;
 mod playit;
 mod sdp;
@@ -166,6 +167,9 @@ fn router(app: Arc<App>, door: Door) -> Router {
         .route("/api/library", get(library))
         .route("/api/session", post(adopt_session))
         .route("/api/launch", post(launch))
+        .route("/api/host", get(host::state))
+        .route("/api/host/restart", post(host::restart))
+        .route("/api/host/pads", get(host::pads))
         .route("/ws", get(ws_upgrade))
         .layer(Extension(door))
         .with_state(app)

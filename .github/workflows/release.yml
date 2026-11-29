@@ -32,6 +32,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: What SDL needs to be built (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdrm-dev libgbm-dev libegl-dev \
+            libdbus-1-dev cmake ninja-build
       - run: cargo build --release --locked -p zeroplay-app
 
       - name: Check that it starts (Windows)
@@ -39,6 +46,7 @@ jobs:
         shell: pwsh
         run: |
           $env:ZEROPLAY_DATA = Join-Path $env:RUNNER_TEMP "zeroplay-data"
+          $env:ZEROPLAY_NO_UPDATE = "1"
           $app = Start-Process -FilePath "target\release\zeroplay.exe" -PassThru
           $answer = $null
           foreach ($try in 1..30) {
@@ -56,6 +64,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           export ZEROPLAY_DATA="$RUNNER_TEMP/zeroplay-data"
+          export ZEROPLAY_NO_UPDATE=1
           export ZEROPLAY_BROWSER_ARGS="--headless=new --no-sandbox"
           target/release/zeroplay &
           for try in $(seq 1 30); do

@@ -20,6 +20,8 @@ pub struct Config {
     /// Answer "zeroplay?" on the home network (UDP 7377), so apps find this
     /// server by themselves. Off for an app's own server that is not opened.
     pub discoverable: bool,
+    /// The app around this server, when there is one (see [`crate::host`]).
+    pub host: Option<std::sync::Arc<crate::host::Host>>,
 }
 
 impl Config {
@@ -44,6 +46,7 @@ impl Config {
             data_dir,
             rtc_ports,
             discoverable: true,
+            host: None,
         })
     }
 }

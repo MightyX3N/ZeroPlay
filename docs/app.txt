@@ -19,6 +19,15 @@ The first time:
 On the Xbox, remote features have to be switched on:
   Settings > Devices & connections > Remote features > Enable remote features.
 
+Controllers: the app reads them itself, so PlayStation, Switch, Xbox and Steam
+controllers work, the Steam Controller also without Steam running.
+  Linux: a Steam Controller needs the system's rules for it (the package is
+  called steam-devices on most systems), or it cannot be read.
+
+Updates: the app checks GitHub when it starts and fetches a newer version by
+itself. The new version is used the next time it opens; Settings > About has a
+Restart button. Set ZEROPLAY_NO_UPDATE=1 to switch this off.
+
 F11 switches full screen. In a game, F1 (or holding View + Menu) opens the menu.
 
 ZeroPlay runs its own small server inside the app, for this computer only:
