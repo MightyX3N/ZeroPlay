@@ -143,15 +143,16 @@ pub struct InstalledApp {
     /// play has none.
     #[serde(default)]
     pub storage_device_id: Option<String>,
+    /// The console sends this as a decimal number (207921152.0).
     #[serde(default)]
-    pub size_in_bytes: Option<u64>,
+    pub size_in_bytes: Option<f64>,
 }
 
 impl InstalledApp {
     /// Really on one of the console's drives (not a cloud-play entry).
     pub fn on_a_drive(&self) -> bool {
         self.storage_device_id.as_deref().is_some_and(|d| !d.trim().is_empty())
-            && self.size_in_bytes != Some(0)
+            && self.size_in_bytes.map_or(true, |s| s > 0.0)
     }
 
     pub fn looks_like_a_game(&self) -> bool {
@@ -429,7 +430,7 @@ mod tests {
     fn parses_installed_apps() {
         let parsed: InstalledResponse = serde_json::from_str(
             r#"{"status":{"errorCode":"OK"},"result":[
-                {"oneStoreProductId":"9NBLGGH4R315","titleId":219630713,"aumid":"x","lastActiveTime":"2026-11-01T10:00:00Z","isGame":true,"name":"Forza Horizon 5","contentType":"Game","instanceId":"1","storageDeviceId":"2","uniqueId":"3","version":1,"sizeInBytes":1,"installTime":"2026-01-01T00:00:00Z"},
+                {"oneStoreProductId":"9NBLGGH4R315","titleId":219630713,"aumid":"x","lastActiveTime":"2026-11-01T10:00:00Z","isGame":true,"name":"Forza Horizon 5","contentType":"Game","instanceId":"1","storageDeviceId":"2","uniqueId":"3","version":1,"sizeInBytes":207921152.0,"installTime":"2026-01-01T00:00:00Z"},
                 {"titleId":1,"isGame":false,"name":"Settings","contentType":"App","instanceId":"1","storageDeviceId":"2","uniqueId":"3","version":1,"sizeInBytes":1,"installTime":"2026-01-01T00:00:00Z"}]}"#,
         )
         .unwrap();
