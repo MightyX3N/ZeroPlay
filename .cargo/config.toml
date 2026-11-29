@@ -2,3 +2,7 @@
 # installed for it to start.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# SDL (the controller library) is built with the same C runtime.
+[env]
+CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_msvc = { value = "cmake/windows-static-runtime.cmake", relative = true }
