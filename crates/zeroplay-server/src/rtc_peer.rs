@@ -1,6 +1,7 @@
-//! One browser or desktop player's WebRTC connection: the console's video and sound are passed
-//! on to it unchanged. Only the SSRC and payload type are rewritten to what
-//! this browser agreed to.
+//! One browser or desktop player's WebRTC connection: its feed's video and sound (the source's
+//! own, or the server's encoding at this device's quality; see feeds.rs) are passed on to it.
+//! Only the SSRC and payload type are rewritten to what this browser agreed to. When the feed
+//! changes the packets switch over in place, with no new connection.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,7 +19,7 @@ use rtc::rtp_transceiver::rtp_sender::{
     RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
     RTCRtpEncodingParameters, RtpCodecKind,
 };
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, watch, Notify};
 use webrtc::media_stream::track_local::static_rtp::TrackLocalStaticRTP;
 use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
 use webrtc::peer_connection::{
@@ -27,6 +28,7 @@ use webrtc::peer_connection::{
 };
 use zeroplay_xbox::session::MediaPacket;
 
+use crate::feeds::Feed;
 use crate::media::Hub as App;
 use crate::keyframes::{is_keyframe_request, KeyframeRequests};
 use crate::sdp::{pick_codecs, BrowserCodecs};
@@ -36,6 +38,7 @@ pub struct ViewerPeer {
     forwarder: tokio::task::JoinHandle<()>,
     port: u16,
     app: Arc<App>,
+    feed: watch::Receiver<Arc<Feed>>,
     /// (timestamp sent to this player, the console's own) for recent frames.
     frames: Arc<std::sync::Mutex<std::collections::VecDeque<(u32, u32)>>>,
 }
@@ -52,6 +55,11 @@ impl ViewerPeer {
             .map(|(_, original)| *original)
     }
 
+    /// A full picture for this player, from whatever it is watching.
+    pub fn keyframe(&self) {
+        self.feed.borrow().keyframe();
+    }
+
     pub async fn close(self) {
         self.forwarder.abort();
         let _ = self.peer.close().await;
@@ -60,7 +68,7 @@ impl ViewerPeer {
 }
 
 struct Handler {
-    app: Arc<App>,
+    feed: watch::Receiver<Arc<Feed>>,
     gathered: Notify,
     state: Mutex<RTCPeerConnectionState>,
 }
@@ -77,7 +85,7 @@ impl PeerConnectionEventHandler for Handler {
         *self.state.lock().unwrap() = state;
         if state == RTCPeerConnectionState::Connected {
             // A new picture so this player does not wait for the next full frame.
-            self.app.request_keyframe();
+            self.feed.borrow().keyframe();
         }
     }
 }
@@ -133,12 +141,12 @@ fn track(kind: RtpCodecKind, ssrc: u32, codec: RTCRtpCodec) -> Arc<TrackLocalSta
 }
 
 /// Answers a browser's offer and starts passing the stream on to it.
-pub async fn connect(app: &Arc<App>, offer_sdp: String) -> Result<(ViewerPeer, String)> {
+pub async fn connect(app: &Arc<App>, feed: watch::Receiver<Arc<Feed>>, offer_sdp: String) -> Result<(ViewerPeer, String)> {
     let codecs = pick_codecs(&offer_sdp)?;
     let port = app
         .take_port()
         .ok_or_else(|| anyhow!("too many people are connected; free media ports: none"))?;
-    match build(app, offer_sdp, &codecs, port).await {
+    match build(app, feed, offer_sdp, &codecs, port).await {
         Ok(result) => Ok(result),
         Err(error) => {
             app.return_port(port);
@@ -149,6 +157,7 @@ pub async fn connect(app: &Arc<App>, offer_sdp: String) -> Result<(ViewerPeer, S
 
 async fn build(
     app: &Arc<App>,
+    feed: watch::Receiver<Arc<Feed>>,
     offer_sdp: String,
     codecs: &BrowserCodecs,
     port: u16,
@@ -178,7 +187,7 @@ async fn build(
     let registry = registry.with(Slot::from(14_000), KeyframeRequests::default());
 
     let handler = Arc::new(Handler {
-        app: app.clone(),
+        feed: feed.clone(),
         gathered: Notify::new(),
         state: Mutex::new(RTCPeerConnectionState::New),
     });
@@ -232,15 +241,15 @@ async fn build(
         }
     };
 
-    // A player that lost packets asks for a new keyframe; ask the console (at most once a second).
+    // A player that lost packets asks for a new keyframe; ask its feed (at most twice a second).
     {
-        let app = app.clone();
+        let feed = feed.clone();
         let video = video.clone();
         tokio::spawn(async move {
             while let Some(event) = video.poll().await {
                 if let TrackLocalEvent::OnRtcpPacket(packets) = event {
                     if packets.iter().any(is_keyframe_request) {
-                        app.request_keyframe();
+                        feed.borrow().keyframe();
                     }
                 }
             }
@@ -249,9 +258,8 @@ async fn build(
 
     let frames = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
     let forwarder = tokio::spawn(forward(
-        app.clone(),
+        feed.clone(),
         frames.clone(),
-        app.media.subscribe(),
         video,
         audio,
         (video_ssrc, codecs.video_pt),
@@ -264,6 +272,7 @@ async fn build(
             forwarder,
             port,
             app: app.clone(),
+            feed,
             frames,
         },
         answer,
@@ -341,9 +350,8 @@ impl Continuity {
 }
 
 async fn forward(
-    app: Arc<App>,
+    mut feed: watch::Receiver<Arc<Feed>>,
     frames: Arc<std::sync::Mutex<std::collections::VecDeque<(u32, u32)>>>,
-    mut media: broadcast::Receiver<MediaPacket>,
     video: Arc<TrackLocalStaticRTP>,
     audio: Arc<TrackLocalStaticRTP>,
     (video_ssrc, video_pt): (u32, u8),
@@ -351,14 +359,30 @@ async fn forward(
 ) {
     let mut video_seq = Continuity::new(90_000);
     let mut audio_seq = Continuity::new(48_000);
+    let mut current = feed.borrow_and_update().clone();
+    let mut media = current.media.subscribe();
     loop {
-        let (mut packet, track, ssrc, pt) = match media.recv().await {
+        let received = tokio::select! {
+            r = media.recv() => r,
+            changed = feed.changed() => {
+                if changed.is_err() { break; }
+                // Another feed (this device picked another quality): carry on from its next
+                // key frame. The continuity keeps the numbers running on for the browser.
+                current = feed.borrow_and_update().clone();
+                media = current.media.subscribe();
+                current.keyframe();
+                continue;
+            }
+        };
+        let (mut packet, track, ssrc, pt) = match received {
             Ok(MediaPacket::Video(mut packet)) => {
                 let original = packet.header.timestamp;
                 video_seq.apply(&mut packet.header);
                 let sent = packet.header.timestamp;
                 let mut recent = frames.lock().unwrap();
-                if recent.back().map(|(out, _)| *out) != Some(sent) {
+                // Only the source's own frames are reported back to the console (the server
+                // reports the re-encoded feeds' frames itself, see reencode.rs).
+                if current.direct() && recent.back().map(|(out, _)| *out) != Some(sent) {
                     if recent.len() >= 300 {
                         recent.pop_front();
                     }
@@ -373,7 +397,7 @@ async fn forward(
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 // This player fell behind and lost packets: ask for a fresh picture.
-                app.request_keyframe();
+                current.keyframe();
                 continue;
             }
             Err(broadcast::error::RecvError::Closed) => break,
@@ -573,7 +597,8 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(3), handler.gathered.notified()).await;
         let offer_sdp = browser.local_description().await.unwrap().sdp;
 
-        let (viewer, answer) = connect(&app, offer_sdp).await.unwrap();
+        let (feed_tx, feed) = tokio::sync::watch::channel(Arc::new(crate::feeds::Feed::source(&app)));
+        let (viewer, answer) = connect(&app, feed, offer_sdp).await.unwrap();
         browser
             .set_remote_description(RTCSessionDescription::answer(answer).unwrap())
             .await
@@ -601,6 +626,25 @@ mod tests {
             "no audio reached the browser"
         );
         assert_eq!(handler.video_pt.load(Ordering::Relaxed), 108);
+
+        // The device picks another quality: its feed changes to another stream (as the
+        // server's own encoding would be), and the browser keeps getting packets on the same
+        // connection.
+        let other = Arc::new(App::new(vec![]));
+        feed_tx.send(Arc::new(crate::feeds::Feed::source(&other))).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let before = handler.video_packets.load(Ordering::Relaxed);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut other_seq = 50_000u16;
+        while handler.video_packets.load(Ordering::Relaxed) < before + 5 && std::time::Instant::now() < deadline {
+            other_seq = other_seq.wrapping_add(1);
+            let _ = other.media.send(console_packet(true, other_seq));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            handler.video_packets.load(Ordering::Relaxed) >= before + 5,
+            "the browser got nothing after the feed changed"
+        );
 
         viewer.close().await;
         let _ = browser.close().await;

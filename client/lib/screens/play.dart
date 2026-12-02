@@ -89,6 +89,13 @@ class _PlayScreenState extends State<PlayScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Another page of the menu. Its own first choice gets the focus: the rows are reused between
+  /// pages, and the focused one would otherwise stay focused as whatever row takes its place.
+  void _go(String page) {
+    setState(() => _page = page);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _first.requestFocus());
+  }
+
   void _openPanel() {
     if (_panel) return;
     Pads.i.releaseAll();
@@ -127,7 +134,7 @@ class _PlayScreenState extends State<PlayScreen> {
           _leave();
         } else if (_panel) {
           if (_page != 'main') {
-            setState(() => _page = 'main');
+            _go('main');
           } else {
             _resume();
           }
@@ -135,7 +142,11 @@ class _PlayScreenState extends State<PlayScreen> {
           _openPanel();
         }
       },
-      child: Scaffold(
+      // The game screen itself holds focus while the video plays, so keys reach the app's
+      // shortcuts (Escape opens the menu) even with nothing on the screen to select.
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
         backgroundColor: Colors.black,
         body: ListenableBuilder(
           listenable: Video.i,
@@ -174,6 +185,7 @@ class _PlayScreenState extends State<PlayScreen> {
           ]),
         ),
       ),
+      ),
     );
   }
 
@@ -204,7 +216,7 @@ class _PlayScreenState extends State<PlayScreen> {
         if (back)
           Padding(
             padding: EdgeInsets.only(right: ui(10)),
-            child: Press(label: 'Back', onTap: () => setState(() => _page = 'main'), builder: (c, f) => Container(
+            child: Press(label: 'Back', onTap: () => _go('main'), builder: (c, f) => Container(
               padding: EdgeInsets.all(ui(6)),
               decoration: BoxDecoration(shape: BoxShape.circle, color: f ? const Color(0x33FFFFFF) : Colors.transparent),
               child: Ico(ZIcon.back, size: ui(24)),
@@ -214,19 +226,18 @@ class _PlayScreenState extends State<PlayScreen> {
         const StatusIcons(size: 20),
       ]),
     );
-    final settings = Server.i.settings;
-    final quality = '${settings['quality'] ?? 'high'}';
+    final quality = Video.i.quality;
     final qName = {'high': '1080p High quality', 'standard': '1080p Standard', 'low': '720p'}[quality] ?? quality;
     final pads = Pads.i.pads.values.toList();
     final List<Widget> rows = switch (_page) {
       'quality' => [
         header('Stream quality', back: true),
         for (final (id, name, sub) in const [('high', '1080p High quality', 'Sharpest picture, uses more data'), ('standard', '1080p Standard', 'Steadier on a weaker connection'), ('low', '720p', 'For slow Wi-Fi or mobile data')])
-          Row2(title: name, sub: sub, selected: quality == id, focusNode: id == quality ? _first : null, onTap: me?.admin == true ? () => Server.i.send({'t': 'settings', 'quality': id}) : null),
+          Row2(title: name, sub: sub, selected: quality == id, focusNode: id == quality ? _first : null, onTap: () => Video.i.setQuality(id).then((_) => _go('quality'))),
         SizedBox(height: ui(10)),
         Row2(title: 'Sharpen picture', sub: 'AMD FidelityFX Super Resolution 1', value: Video.i.sharpen ? 'On' : 'Off', onTap: () => Video.i.setSharpen(!Video.i.sharpen)),
         SizedBox(height: ui(12)),
-        Text(me?.admin == true ? 'A change of quality takes effect the next time you connect.' : 'Only an admin can change the quality.', style: ui.t(15.5, c: Look.muted)),
+        Text('This device’s quality. It applies right away; the console quality is in Settings.', style: ui.t(15.5, c: Look.muted)),
       ],
       'pads' => [
         header('Controllers', back: true),
@@ -237,8 +248,8 @@ class _PlayScreenState extends State<PlayScreen> {
       _ => [
         header('Quick settings'),
         Row2(title: 'Back to game', icon: ZIcon.play, focusNode: _first, onTap: _resume),
-        Row2(title: 'Stream quality', sub: '$qName${Video.i.sharpen ? ' · sharpened' : ''}', icon: ZIcon.monitor, onTap: () => setState(() => _page = 'quality')),
-        Row2(title: 'Controllers', sub: pads.isEmpty ? 'None connected' : '${pads.first.name} · Player ${_slot(pads.first) ?? 1}', icon: ZIcon.games, onTap: () => setState(() => _page = 'pads')),
+        Row2(title: 'Stream quality', sub: '$qName${Video.i.sharpen ? ' · sharpened' : ''}', icon: ZIcon.monitor, onTap: () => _go('quality')),
+        Row2(title: 'Controllers', sub: pads.isEmpty ? 'None connected' : '${pads.first.name} · Player ${_slot(pads.first) ?? 1}', icon: ZIcon.games, onTap: () => _go('pads')),
         if (home) Row2(title: 'Xbox Home', sub: 'Open the console’s own home screen', icon: ZIcon.home, onTap: () {
           Server.i.send({'t': 'guide'});
           _resume(closeGuide: false);

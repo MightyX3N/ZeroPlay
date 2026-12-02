@@ -350,13 +350,16 @@ pub fn video_chain(mode: Option<&Mode>, encoder: Encoder, width: i32, height: i3
     };
     // One frame of buffer: at 60 fps and 20 Mbit/s, about 333 kbit.
     let frame_kbits = (kbps / fps.max(1)).max(50);
-    // A key frame every 2 seconds as a fallback; players ask for one when they need it.
-    let gop = fps * 2;
+    // Key frames only when a player asks for one (it joined, or lost packets), as Sunshine does:
+    // with a one-frame buffer a key frame has to be squeezed into the size of an ordinary frame,
+    // so a timed one every few seconds would blur the picture each time. 1024 is the longest the
+    // graphics chip's encoder allows.
+    let gop = 1024;
     let leaky = "queue leaky=downstream max-size-buffers=1 max-size-bytes=0 max-size-time=0";
     let encode = match encoder {
         Encoder::GpuLowPower | Encoder::Gpu => format!(
             "vapostproc ! video/x-raw(memory:VAMemory),format=NV12,width={width},height={height} ! \
-             {} rate-control=cbr bitrate={kbps} cpb-size={frame_kbits} key-int-max={gop} b-frames=0 ref-frames=1 target-usage=7 ! \
+             {} rate-control=cbr bitrate={kbps} cpb-size={frame_kbits} key-int-max={gop} b-frames=0 ref-frames=1 target-usage=4 ! \
              video/x-h264,profile=main",
             if encoder == Encoder::GpuLowPower { "vah264lpenc" } else { "vah264enc" }
         ),

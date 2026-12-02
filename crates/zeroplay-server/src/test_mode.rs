@@ -15,6 +15,40 @@ pub fn on() -> bool {
     std::env::var("ZEROPLAY_TEST").is_ok_and(|v| v == "1")
 }
 
+/// The pretend console's packets on their way to the players, losing the share of video packets
+/// set in ZEROPLAY_TEST_LOSS (0.01 = 1 %), as a real connection to a console sometimes does.
+pub fn lossy(
+    to: tokio::sync::broadcast::Sender<zeroplay_xbox::session::MediaPacket>,
+) -> tokio::sync::broadcast::Sender<zeroplay_xbox::session::MediaPacket> {
+    let loss: f64 = std::env::var("ZEROPLAY_TEST_LOSS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    if loss <= 0.0 {
+        return to;
+    }
+    println!("[test] losing {:.1} % of the pretend console's video packets", loss * 100.0);
+    let (tx, mut rx) = tokio::sync::broadcast::channel(4096);
+    tokio::spawn(async move {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        loop {
+            match rx.recv().await {
+                Ok(packet @ zeroplay_xbox::session::MediaPacket::Video(_)) => {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    if (seed % 1_000_000) as f64 / 1_000_000.0 >= loss {
+                        let _ = to.send(packet);
+                    }
+                }
+                Ok(other) => {
+                    let _ = to.send(other);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+    tx
+}
+
 pub fn art_dir() -> Option<PathBuf> {
     std::env::var("ZEROPLAY_TEST_ART").ok().map(PathBuf::from)
 }

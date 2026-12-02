@@ -66,6 +66,9 @@ class Player(private val channel: MethodChannel) {
     private var codec: MediaCodec? = null
     private var sharpener: Sharpen? = null
     private var waitingForKey = true
+    /** The SPS the decoder was set up with: a key frame with another (the device picked another
+     *  quality, so another picture size) sets the decoder up again. */
+    private var configuredSps: ByteArray? = null
     private var shown = false
     private var generation = 0
 
@@ -110,6 +113,7 @@ class Player(private val channel: MethodChannel) {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (gen != generation) return
+                Log.w("ZeroPlay", "picture connection failed, connecting again: $t")
                 post("error", mapOf("text" to "The picture's connection dropped: ${t.message}"))
                 // Try again in a moment, as long as this stream is still wanted.
                 main.postDelayed({ if (gen == generation) url?.let { start(it, sharpen) } }, 1500)
@@ -142,6 +146,7 @@ class Player(private val channel: MethodChannel) {
         sharpener = null
         waitingForKey = true
         arrived.clear()
+        floorMs = Long.MAX_VALUE
     }
 
     /** SPS and PPS (with their start codes) from a key frame, for the decoder's setup. */
@@ -169,6 +174,7 @@ class Player(private val channel: MethodChannel) {
         val out = surface ?: return false
         val (sps, pps) = parameterSets(frame, 6)
         if (sps == null || pps == null) return false
+        configuredSps = sps
         val (name, lowLatency) = pickDecoder()
         fun format(vendorKeys: Boolean) = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080).apply {
             setByteBuffer("csd-0", ByteBuffer.wrap(sps))
@@ -271,6 +277,13 @@ class Player(private val channel: MethodChannel) {
     private val pending = ArrayDeque<Triple<ByteArray, Long, Boolean>>()
 
     private fun video(b: ByteArray, key: Boolean, ts: Long, at: Long) {
+        if (codec != null && key) {
+            val sps = parameterSets(b, 6).first
+            if (sps != null && !sps.contentEquals(configuredSps)) {
+                Log.i("ZeroPlay", "new picture settings: setting the decoder up again")
+                resetVideo()
+            }
+        }
         if (codec == null) {
             if (!key) { askKey(); return }
             free.clear(); pending.clear()
@@ -309,6 +322,28 @@ class Player(private val channel: MethodChannel) {
         }
     }
 
+    /** The shortest time from a frame arriving to it being shown since the decoder was set up:
+     *  what this device needs (it manages that right after catching up). */
+    private var floorMs = Long.MAX_VALUE
+    private var catchUpUntil = 0L
+
+    /**
+     * Frames that arrive faster than this device decodes them wait in line, and every frame after
+     * them is shown that much later; the delay never goes away by itself. When frames are shown
+     * clearly later than this device's own shortest time, the waiting frames are skipped and
+     * decoding starts again from a fresh key frame (the server sends one on request).
+     */
+    private fun keepUp(ms: Long, now: Long) {
+        floorMs = minOf(floorMs, ms)
+        if (ms > floorMs + 150 && now >= catchUpUntil) {
+            Log.i("ZeroPlay", "picture ${ms - floorMs} ms behind: skipping to the next key frame")
+            catchUpUntil = now + 1000
+            pending.clear()
+            waitingForKey = true
+            askKey()
+        }
+    }
+
     private fun shownFrame(pts: Long) {
         val now = SystemClock.elapsedRealtime()
         if (!shown) { shown = true; post("shown", null) }
@@ -316,6 +351,7 @@ class Player(private val channel: MethodChannel) {
         framesThisSecond++
         if (a != null) {
             val ms = now - a.first
+            keepUp(ms, now)
             delaySum += ms; delayCount++
             post("frame", mapOf("ts" to (a.second.toLong() and 0xffffffffL), "arrived" to ms.toDouble(), "shown" to 0.0))
         }

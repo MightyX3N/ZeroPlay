@@ -176,12 +176,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case 'Stream':
         final q = '${st['quality'] ?? 'high'}';
         return [
-          const Label('Stream quality'),
+          const Label('Console quality'),
           _gap(ui),
           for (final (id, name, sub) in const [('high', '1080p High quality', 'Sharpest picture, uses more data'), ('standard', '1080p Standard', 'Steadier on a weaker connection'), ('low', '720p', 'For slow Wi-Fi or mobile data')])
             Row2(title: name, sub: sub, selected: q == id, big: true, onTap: admin ? () => s.send({'t': 'settings', 'quality': id}) : null),
           _gap(ui),
-          Text(admin ? 'The picture you get also depends on your connection. A change takes effect the next time you connect.' : 'Only an admin can change the quality.', style: ui.t(17, c: Look.muted, h: 1.45)),
+          Text(admin ? 'From the Xbox to the server, for everyone. A change takes effect the next time you connect.' : 'From the Xbox to the server. Only an admin can change it.', style: ui.t(17, c: Look.muted, h: 1.45)),
+          _gap(ui, 22),
+          const Label('Device quality'),
+          _gap(ui),
+          for (final (id, name, sub) in const [('high', '1080p High quality', 'Sharpest picture, uses more data'), ('standard', '1080p Standard', 'Steadier on a weaker connection'), ('low', '720p', 'For slow Wi-Fi or mobile data')])
+            Row2(title: name, sub: sub, selected: Video.i.quality == id, big: true, onTap: () => Video.i.setQuality(id).then((_) => setState(() {}))),
+          _gap(ui),
+          Text('From the server to this device, saved on this device. A change applies right away. It can’t be higher than the console quality.', style: ui.t(17, c: Look.muted, h: 1.45)),
           _gap(ui, 22),
           const Label('Frame rate'),
           _gap(ui),

@@ -121,36 +121,60 @@ struct TokenQuery {
     token: String,
 }
 
+#[derive(Deserialize)]
+struct MediaQuery {
+    token: String,
+    /// The device's own quality, so the first picture is already right.
+    quality: Option<String>,
+}
+
 async fn control_upgrade(State(app): State<Arc<App>>, Query(q): Query<TokenQuery>, ws: WebSocketUpgrade) -> Response {
     let Some(profile) = app.store.session(&q.token) else {
         return refused(StatusCode::UNAUTHORIZED, "Signed out.");
     };
-    ws.on_upgrade(move |socket| control(app, socket, profile.id))
+    ws.on_upgrade(move |socket| control(app, socket, profile.id, q.token))
 }
 
-async fn media_upgrade(State(app): State<Arc<App>>, Query(q): Query<TokenQuery>, ws: WebSocketUpgrade) -> Response {
+async fn media_upgrade(State(app): State<Arc<App>>, Query(q): Query<MediaQuery>, ws: WebSocketUpgrade) -> Response {
     if app.store.session(&q.token).is_none() {
         return refused(StatusCode::UNAUTHORIZED, "Signed out.");
     }
-    ws.on_upgrade(move |socket| media(app, socket))
+    if let Some(quality) = q.quality.as_deref().and_then(Quality::parse) {
+        app.first_device_quality(&q.token, quality);
+    }
+    ws.on_upgrade(move |socket| media(app, socket, q.token))
 }
 
 /// Video frames and sound for the Android player. A frame that cannot be
 /// sent at once is dropped (and the rest until the next key frame): falling
 /// behind would add delay that never goes away.
-async fn media(app: Arc<App>, socket: WebSocket) {
+///
+/// Android's decoders need a low-delay stream, so this player always gets the server's own
+/// encoding of the console (feeds.rs). When its feed changes (another quality), the frames
+/// switch over at the next key frame.
+async fn media(app: Arc<App>, socket: WebSocket, token: String) {
     let (mut tx, mut rx) = socket.split();
     let (out, mut queue) = mpsc::channel::<Vec<u8>>(6);
-    // Android's own stream (re-encoded for low delay, see android.rs). Kept for as long as
-    // this player is connected.
-    let feed = app.android_feed().await;
-    let task = crate::frames::spawn(feed.keyframe.clone(), feed.media.resubscribe(), out);
+    let mut feed = app.follow(&token, true).await;
+    let current = feed.borrow_and_update().clone();
+    let k = current.clone();
+    let mut task = crate::frames::spawn(Arc::new(move || k.keyframe()), current.media.subscribe(), out.clone());
+    // Only the running task holds this feed, so the server's encoding for it stops once the
+    // player has moved to another one.
+    drop(current);
     loop {
         tokio::select! {
             m = queue.recv() => match m {
                 Some(bytes) => if tx.send(Message::Binary(bytes.into())).await.is_err() { break },
                 None => break,
             },
+            changed = feed.changed() => {
+                if changed.is_err() { break; }
+                let next = feed.borrow_and_update().clone();
+                task.abort();
+                let k = next.clone();
+                task = crate::frames::spawn(Arc::new(move || k.keyframe()), next.media.subscribe(), out.clone());
+            }
             m = rx.next() => match m {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 _ => {}
@@ -160,8 +184,8 @@ async fn media(app: Arc<App>, socket: WebSocket) {
     task.abort();
 }
 
-async fn control(app: Arc<App>, socket: WebSocket, profile: String) {
-    let (id, mut direct) = app.add_client(&profile);
+async fn control(app: Arc<App>, socket: WebSocket, profile: String, token: String) {
+    let (id, mut direct) = app.add_client(&profile, &token);
     let (mut tx, mut rx) = socket.split();
     let mut version = app.watch();
     let mut peer: Option<ViewerPeer> = None;
@@ -276,7 +300,13 @@ async fn handle(app: &Arc<App>, client: u64, msg: &Value, peer: &mut Option<View
                 p.close().await;
             }
             let sdp = s(msg, "sdp").unwrap_or_default().to_owned();
-            let (p, answer) = rtc_peer::connect(&app.hub, sdp).await?;
+            let token = app.client_token(client).unwrap_or_default();
+            if let Some(quality) = s(msg, "quality").and_then(Quality::parse) {
+                app.set_device_quality(&token, quality);
+            }
+            let low_delay = msg.get("lowDelay").and_then(Value::as_bool).unwrap_or(false);
+            let feed = app.follow(&token, low_delay).await;
+            let (p, answer) = rtc_peer::connect(&app.hub, feed, sdp).await?;
             *peer = Some(p);
             app.send(client, json!({ "t": "answer", "sdp": answer }));
         }
@@ -285,15 +315,25 @@ async fn handle(app: &Arc<App>, client: u64, msg: &Value, peer: &mut Option<View
                 p.close().await;
             }
         }
-        "keyframe" => app.hub.request_keyframe(),
+        "keyframe" => match peer.as_ref() {
+            Some(p) => p.keyframe(),
+            None => app.hub.request_keyframe(),
+        },
+        // This device's own quality: its streams switch over without reconnecting anything.
+        "deviceQuality" => {
+            let quality = s(msg, "quality").and_then(Quality::parse).ok_or_else(|| anyhow::anyhow!("Unknown quality."))?;
+            app.set_device_quality(&app.client_token(client).unwrap_or_default(), quality);
+        }
         "frame" => {
             let ts = msg.get("ts").and_then(Value::as_u64).unwrap_or(0) as u32;
             let arrived = msg.get("arrived").and_then(Value::as_f64).unwrap_or(0.0);
             let shown = msg.get("shown").and_then(Value::as_f64).unwrap_or(0.0);
-            // WebRTC players see their own timestamps; the Android player the console's.
+            // WebRTC players see their own timestamps, mapped back to the console's. The Android
+            // player gets the server's own encoding, whose frames the server reports itself.
             let ts = match peer.as_ref() {
-                Some(p) if msg.get("native").and_then(Value::as_bool) != Some(true) => p.console_timestamp(ts),
-                _ => Some(ts),
+                _ if msg.get("native").and_then(Value::as_bool) == Some(true) => None,
+                Some(p) => p.console_timestamp(ts),
+                None => None,
             };
             if let Some(ts) = ts {
                 app.report_frame(ts, arrived, shown);
@@ -322,12 +362,7 @@ async fn handle(app: &Arc<App>, client: u64, msg: &Value, peer: &mut Option<View
                 Some("xbox") => Some(Source::Xbox),
                 _ => None,
             };
-            let quality = match s(msg, "quality") {
-                Some("high") => Some(Quality::High),
-                Some("standard") => Some(Quality::Standard),
-                Some("low") => Some(Quality::Low),
-                _ => None,
-            };
+            let quality = s(msg, "quality").and_then(Quality::parse);
             app.store.set_settings(|st| {
                 if let Some(v) = source {
                     st.source = v;

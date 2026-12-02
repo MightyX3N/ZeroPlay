@@ -288,10 +288,10 @@ class Server extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// The media socket for the Android player.
-  String? get mediaUrl {
+  /// The media socket for the Android player, at this device's own quality.
+  String? mediaUrl(String quality) {
     final s = current, t = token;
     if (s == null || t == null) return null;
-    return Uri.parse(s.url.replaceFirst('http', 'ws')).replace(path: '/media', queryParameters: {'token': t}).toString();
+    return Uri.parse(s.url.replaceFirst('http', 'ws')).replace(path: '/media', queryParameters: {'token': t, 'quality': quality}).toString();
   }
 }

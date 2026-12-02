@@ -48,7 +48,7 @@ pub enum Source {
     Capture,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
     /// 1080p, the most data.
@@ -60,6 +60,24 @@ pub enum Quality {
 }
 
 impl Quality {
+    pub fn parse(s: &str) -> Option<Quality> {
+        match s {
+            "high" => Some(Quality::High),
+            "standard" => Some(Quality::Standard),
+            "low" => Some(Quality::Low),
+            _ => None,
+        }
+    }
+
+    /// Higher is more picture.
+    pub fn rank(self) -> u8 {
+        match self {
+            Quality::High => 2,
+            Quality::Standard => 1,
+            Quality::Low => 0,
+        }
+    }
+
     pub fn height(self) -> u32 {
         match self {
             Quality::High | Quality::Standard => 1080,

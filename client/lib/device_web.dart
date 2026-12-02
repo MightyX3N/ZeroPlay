@@ -24,6 +24,17 @@ Future<String?> webNetwork() async {
   };
 }
 
+/// Whether the browser says it runs on Android (its decoders need a low-delay stream).
+bool webAndroid() {
+  final nav = web.window.navigator as JSObject;
+  final data = nav.getProperty<JSObject?>('userAgentData'.toJS);
+  if (data != null) {
+    final platform = data.getProperty<JSAny?>('platform'.toJS);
+    if (platform.isA<JSString>()) return (platform as JSString).toDart == 'Android';
+  }
+  return web.window.navigator.userAgent.contains('Android');
+}
+
 /// (level 0-100, charging), or null without a battery or the Battery API.
 Future<(int, bool)?> webBattery() async {
   try {

@@ -57,8 +57,18 @@ class ZeroPlay extends StatelessWidget {
               focusColor: Colors.transparent,
             ),
             // B on a controller and Escape on a keyboard go back, like Back on a remote.
+            // Flutter's own Escape (dismiss, which only closes pop-ups) is taken out first: two
+            // entries for one key both stay in the map, and the first one won, so Escape did
+            // nothing on a page (in a game it never opened the menu).
             shortcuts: {
-              ...WidgetsApp.defaultShortcuts,
+              for (final e in WidgetsApp.defaultShortcuts.entries)
+                if (!(e.key is SingleActivator && _own.contains((e.key as SingleActivator).trigger))) e.key: e.value,
+              // In browsers Flutter's arrow keys scroll the page instead of moving between
+              // buttons: here they move, as on every other device.
+              const SingleActivator(LogicalKeyboardKey.arrowUp): const DirectionalFocusIntent(TraversalDirection.up),
+              const SingleActivator(LogicalKeyboardKey.arrowDown): const DirectionalFocusIntent(TraversalDirection.down),
+              const SingleActivator(LogicalKeyboardKey.arrowLeft): const DirectionalFocusIntent(TraversalDirection.left),
+              const SingleActivator(LogicalKeyboardKey.arrowRight): const DirectionalFocusIntent(TraversalDirection.right),
               const SingleActivator(LogicalKeyboardKey.gameButtonA, includeRepeats: false): const ActivateIntent(),
               const SingleActivator(LogicalKeyboardKey.gameButtonB, includeRepeats: false): const BackIntent(),
               const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): const BackIntent(),
@@ -77,6 +87,17 @@ class ZeroPlay extends StatelessWidget {
 }
 
 final navigator = GlobalKey<NavigatorState>();
+
+/// Keys whose Flutter default is replaced in the app's shortcuts.
+final _own = [
+  LogicalKeyboardKey.escape,
+  LogicalKeyboardKey.gameButtonA,
+  LogicalKeyboardKey.gameButtonB,
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+];
 
 /// Which screen: find a server, set it up, pick a profile, sign in to Xbox, or the app.
 class Root extends StatelessWidget {

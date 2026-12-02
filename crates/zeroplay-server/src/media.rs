@@ -5,7 +5,8 @@
 //! (WebRTC for browsers and desktop, the frame socket for the Android
 //! player) reads from it.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
@@ -19,6 +20,8 @@ pub struct Hub {
     /// Asks the current source for a new key frame.
     keyframe: OnceLock<Box<dyn Fn() + Send + Sync>>,
     last_request: Mutex<Option<Instant>>,
+    /// A request is waiting for the quarter second to end.
+    pending: AtomicBool,
 }
 
 impl Hub {
@@ -31,6 +34,7 @@ impl Hub {
             ports: Mutex::new(ports),
             keyframe: OnceLock::new(),
             last_request: Mutex::new(None),
+            pending: AtomicBool::new(false),
         }
     }
 
@@ -39,19 +43,43 @@ impl Hub {
         let _ = self.keyframe.set(Box::new(ask));
     }
 
-    /// A player needs a full picture (it joined, or lost packets). At most
-    /// once every half second: every player that lost the same packet asks.
-    pub fn request_keyframe(&self) {
-        {
+    /// A player needs a full picture (it joined, or lost packets). At most once every
+    /// quarter second: every player that lost the same packet asks. A request inside that time
+    /// is not dropped but sent when it ends; a dropped one left the picture frozen or smeared
+    /// until the next loss asked again.
+    pub fn request_keyframe(self: &Arc<Self>) {
+        const GAP: Duration = Duration::from_millis(250);
+        let wait = {
             let mut last = self.last_request.lock().unwrap();
-            if last.is_some_and(|at| at.elapsed() < Duration::from_millis(500)) {
-                return;
+            match *last {
+                Some(at) if at.elapsed() < GAP => {
+                    if self.pending.swap(true, Ordering::SeqCst) {
+                        return; // already coming
+                    }
+                    GAP - at.elapsed()
+                }
+                _ => {
+                    *last = Some(Instant::now());
+                    Duration::ZERO
+                }
             }
-            *last = Some(Instant::now());
+        };
+        if wait.is_zero() {
+            if let Some(ask) = self.keyframe.get() {
+                ask();
+            }
+            return;
         }
-        if let Some(ask) = self.keyframe.get() {
-            ask();
-        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.pending.store(false, Ordering::SeqCst);
+            return;
+        };
+        let hub = self.clone();
+        handle.spawn(async move {
+            tokio::time::sleep(wait).await;
+            hub.pending.store(false, Ordering::SeqCst);
+            hub.request_keyframe();
+        });
     }
 
     pub fn take_port(&self) -> Option<u16> {

@@ -11,6 +11,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'device.dart';
+import 'device_web_stub.dart' if (dart.library.js_interop) 'device_web.dart';
 import 'pads.dart';
 import 'server.dart';
 import 'sharpen_stub.dart' if (dart.library.js_interop) 'sharpen_web.dart';
@@ -44,9 +45,17 @@ class Video extends ChangeNotifier {
   /// "Sharpen picture" (AMD FidelityFX Super Resolution 1), kept on this device.
   bool sharpen = false;
 
+  /// This device's own quality (Settings > Stream > Device quality): what the server sends to
+  /// this device, on top of what the console sends the server. Kept on this device.
+  String quality = 'high';
+
+  /// Android's decoders need the server's low-delay encoding (the app, and Chrome on Android).
+  bool get lowDelay => native || (kIsWeb && webAndroid());
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     sharpen = p.getBool('video.sharpen') ?? false;
+    quality = p.getString('video.quality') ?? 'high';
     if (!kIsWeb && !native && ui.ImageFilter.isShaderFilterSupported) {
       try {
         _easu = await ui.FragmentProgram.fromAsset('shaders/easu.frag');
@@ -63,6 +72,14 @@ class Video extends ChangeNotifier {
     sharpen = v;
     (await SharedPreferences.getInstance()).setBool('video.sharpen', v);
     if (native) await _native.invokeMethod('sharpen', v).catchError((_) {});
+    notifyListeners();
+  }
+
+  /// Applies at once: the server switches this device's stream over without reconnecting.
+  Future<void> setQuality(String q) async {
+    quality = q;
+    (await SharedPreferences.getInstance()).setString('video.quality', q);
+    Server.i.send({'t': 'deviceQuality', 'quality': q});
     notifyListeners();
   }
 
@@ -125,7 +142,7 @@ class Video extends ChangeNotifier {
     showing = false;
     Pads.i.playing = true;
     if (native) {
-      final url = Server.i.mediaUrl;
+      final url = Server.i.mediaUrl(quality);
       if (url != null) await _native.invokeMethod('start', {'url': url, 'sharpen': sharpen}).catchError((e) {
         error = '$e';
         return null;
@@ -158,7 +175,7 @@ class Video extends ChangeNotifier {
     await gathered.future.timeout(const Duration(seconds: 2), onTimeout: () {});
     if (_pc != pc) return;
     final local = await pc.getLocalDescription();
-    Server.i.send({'t': 'offer', 'sdp': local?.sdp ?? offer.sdp});
+    Server.i.send({'t': 'offer', 'sdp': local?.sdp ?? offer.sdp, 'quality': quality, 'lowDelay': lowDelay});
     _stats?.cancel();
     _stats = Timer.periodic(const Duration(seconds: 2), (_) => _measure());
   }
