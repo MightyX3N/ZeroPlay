@@ -492,6 +492,11 @@ impl PeerConnectionEventHandler for Handler {
                                 let _ = w.write_rtp(&packet);
                             }
                             if let Some(media) = &media {
+                                // Every player's decoder shows pictures at once (see sps.rs).
+                                let mut packet = packet;
+                                if let Some(fixed) = crate::sps::fix_rtp_payload(&packet.payload) {
+                                    packet.payload = fixed;
+                                }
                                 let _ = media.send(MediaPacket::Video(packet));
                             }
                         }

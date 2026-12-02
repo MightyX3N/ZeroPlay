@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'connect.dart';
 import 'device.dart';
 import 'look.dart';
+import 'pad_nav.dart';
 import 'pads.dart';
 import 'screens/first.dart';
 import 'screens/shell.dart';
@@ -58,12 +59,12 @@ class ZeroPlay extends StatelessWidget {
             shortcuts: {
               ...WidgetsApp.defaultShortcuts,
               const SingleActivator(LogicalKeyboardKey.gameButtonA, includeRepeats: false): const ActivateIntent(),
-              const SingleActivator(LogicalKeyboardKey.gameButtonB, includeRepeats: false): const _BackIntent(),
-              const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): const _BackIntent(),
+              const SingleActivator(LogicalKeyboardKey.gameButtonB, includeRepeats: false): const BackIntent(),
+              const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): const BackIntent(),
             },
             actions: {
               ...WidgetsApp.defaultActions,
-              _BackIntent: _BackAction(),
+              BackIntent: BackAction(),
             },
             navigatorKey: navigator,
             home: const Root(),
@@ -75,18 +76,6 @@ class ZeroPlay extends StatelessWidget {
 }
 
 final navigator = GlobalKey<NavigatorState>();
-
-class _BackIntent extends Intent {
-  const _BackIntent();
-}
-
-class _BackAction extends Action<_BackIntent> {
-  @override
-  Object? invoke(_BackIntent intent) {
-    navigator.currentState?.maybePop();
-    return null;
-  }
-}
 
 /// Which screen: find a server, set it up, pick a profile, sign in to Xbox, or the app.
 class Root extends StatelessWidget {

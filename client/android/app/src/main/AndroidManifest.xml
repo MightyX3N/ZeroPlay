@@ -57,6 +57,11 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- A browser, for "Open sign-in page" (the button hides where there is none). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
         <!-- The apps on the device, for the Apps tab and "On this device" games. -->
         <intent>
             <action android:name="android.intent.action.MAIN"/>

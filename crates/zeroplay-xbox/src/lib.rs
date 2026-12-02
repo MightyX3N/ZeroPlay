@@ -11,5 +11,6 @@ pub mod auth;
 pub mod consoles;
 pub mod input;
 pub mod session;
+pub mod sps;
 pub mod teredo;
 pub use reqwest;

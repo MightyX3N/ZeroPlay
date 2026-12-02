@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:gamepads/gamepads.dart';
 
 import 'device.dart';
+import 'pad_nav.dart';
+import 'pads_web_stub.dart' if (dart.library.js_interop) 'pads_web.dart';
 import 'server.dart';
 
 /// The Xbox button bits the server takes.
@@ -134,6 +136,10 @@ class Pad {
   final pressed = <String>{};
   double lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
 
+  /// What the device reports it has (only Android reports these; see Pads.refreshCaps).
+  bool hasTouchpad = false;
+  bool hasGyro = false;
+
   /// Buttons still held from the menu when the game came back: the game gets
   /// them only once they are let go.
   final hold = <String>{};
@@ -151,7 +157,7 @@ class Pad {
 
 /// Reads every controller and, while a game is on screen, sends each one to
 /// the server as an Xbox controller, through the profile's setup.
-class Pads extends ChangeNotifier {
+class Pads extends ChangeNotifier implements WebPadSink {
   Pads._();
   static final i = Pads._();
   static const _android = MethodChannel('zeroplay/android');
@@ -164,6 +170,7 @@ class Pads extends ChangeNotifier {
 
   /// Called when the Xbox / PS / Home button is pressed during a game: opens ZeroPlay's menu.
   VoidCallback? onMenu;
+  Timer? _menuHold;
 
   /// For controller setup: the last control pressed ("Find by pressing").
   final pressedNow = ValueNotifier<String?>(null);
@@ -173,6 +180,7 @@ class Pads extends ChangeNotifier {
   set playing(bool v) {
     if (_playing == v) return;
     _playing = v;
+    PadNav.i.stop();
     if (Device.android) _android.invokeMethod('playing', v).catchError((_) {});
     _last.clear();
     for (final p in pads.values) {
@@ -233,6 +241,12 @@ class Pads extends ChangeNotifier {
   // ---------------------------------------------------------------- reading
 
   Future<void> start() async {
+    if (kIsWeb) {
+      // Browsers: the Gamepad API read directly (pads_web.dart).
+      WebPads(this).start();
+      _tick = Timer.periodic(const Duration(milliseconds: 16), (_) => _flush());
+      return;
+    }
     try {
       for (final c in await Gamepads.list()) {
         _add(c.id, c.name, null, c);
@@ -259,6 +273,9 @@ class Pads extends ChangeNotifier {
               p.gx = (a?['x'] as num).toDouble();
               p.gy = (a?['y'] as num).toDouble();
             }
+          case 'home':
+            // Home (the Xbox button on Android) while ZeroPlay is the home screen, in a game.
+            if (playing) onMenu?.call();
           case 'touch':
             final p = _byDevice(a?['device']);
             if (p != null) {
@@ -279,6 +296,25 @@ class Pads extends ChangeNotifier {
     _tick = Timer.periodic(const Duration(milliseconds: 16), (_) => _flush());
   }
 
+  /// Asks Android what each controller has (touchpad, gyro). Other platforms report neither.
+  Future<void> refreshCaps() async {
+    if (!Device.android) return;
+    try {
+      final caps = await _android.invokeMapMethod<String, Object?>('caps') ?? const {};
+      var changed = false;
+      for (final p in pads.values) {
+        final c = caps[p.id] as Map?;
+        final t = c?['touchpad'] == true, g = c?['gyro'] == true;
+        if (t != p.hasTouchpad || g != p.hasGyro) {
+          p.hasTouchpad = t;
+          p.hasGyro = g;
+          changed = true;
+        }
+      }
+      if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
   Pad? _byDevice(Object? id) => pads['$id'] ?? (pads.length == 1 ? pads.values.first : null);
 
   Pad _add(String id, String name, int? vendor, [GamepadController? c]) {
@@ -290,7 +326,55 @@ class Pads extends ChangeNotifier {
     final p = pads.putIfAbsent(id, () => Pad(id, name, local, vendor))..name = name;
     if (c != null) p.controller = c;
     notifyListeners();
+    refreshCaps();
     return p;
+  }
+
+  // ---------------------------------------------------------------- browsers
+
+  @override
+  void webConnected(String id, String name, int? vendor) => _add(id, name, vendor);
+
+  @override
+  void webGone(String id) {
+    final p = pads.remove(id);
+    if (p != null && playing) Server.i.send({'t': 'padGone', 'local': p.local});
+    notifyListeners();
+  }
+
+  @override
+  void webButton(String id, String input, double value) {
+    final p = pads[id];
+    if (p == null) return;
+    if (input == 'lt' || input == 'rt') {
+      final v = value.clamp(0.0, 1.0);
+      if (input == 'lt') {
+        p.lt = v;
+      } else {
+        p.rt = v;
+      }
+      _button(p, '$input-full', v > 0.95);
+      return;
+    }
+    if (input.startsWith('k:') && !_extras.contains(input)) _extras.add(input);
+    _button(p, input, value > 0.5);
+  }
+
+  @override
+  void webAxis(String id, String axis, double value) {
+    final p = pads[id];
+    if (p == null) return;
+    switch (axis) {
+      case 'lx':
+        p.lx = value;
+      case 'ly':
+        p.ly = value;
+      case 'rx':
+        p.rx = value;
+      case 'ry':
+        p.ry = value;
+    }
+    if (_menus && (axis == 'lx' || axis == 'ly')) PadNav.i.stick(p.lx, p.ly);
   }
 
   void _raw(GamepadEvent e) {
@@ -319,8 +403,10 @@ class Pads extends ChangeNotifier {
         switch (n.axis) {
           case GamepadAxis.leftStickX:
             p.lx = n.value;
+            if (_menus) PadNav.i.stick(p.lx, p.ly);
           case GamepadAxis.leftStickY:
             p.ly = n.value;
+            if (_menus) PadNav.i.stick(p.lx, p.ly);
           case GamepadAxis.rightStickX:
             p.rx = n.value;
           case GamepadAxis.rightStickY:
@@ -337,15 +423,28 @@ class Pads extends ChangeNotifier {
     }
   }
 
+  /// Menus listen to controllers here, except on Android (MainActivity turns controller buttons
+  /// into the remote's keys there).
+  bool get _menus => !playing && !Device.android;
+
   void _button(Pad p, String input, bool down) {
     final was = p.pressed.contains(input);
     if (down == was) return;
+    if (_menus) down ? PadNav.i.press(input) : PadNav.i.release(input);
     if (down) {
       p.pressed.add(input);
       pressedNow.value = input;
       if (input == 'home' && playing) {
         onMenu?.call();
         return;
+      }
+      // View + Menu held together also opens the menu: Windows keeps the Xbox button for itself
+      // (its controller interface doesn't report it), and some systems open their own overlay.
+      if (playing && (input == 'back' || input == 'start') && p.pressed.contains('back') && p.pressed.contains('start')) {
+        _menuHold?.cancel();
+        _menuHold = Timer(const Duration(milliseconds: 700), () {
+          if (playing && p.pressed.contains('back') && p.pressed.contains('start')) onMenu?.call();
+        });
       }
       final g = setupFor(p).gyro;
       if (g['when'] == 'toggle' && g['input'] == input) p.gyroToggled = !p.gyroToggled;

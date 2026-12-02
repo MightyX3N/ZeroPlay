@@ -297,13 +297,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 /// Typing a line of text (with the device's own keyboard).
 Future<String?> askText(BuildContext context, String title, String value) {
   final c = TextEditingController(text: value);
-  return showGeneralDialog<String>(
+  return showSheet<String>(
     context: context,
     barrierColor: const Color(0xE607090D),
     pageBuilder: (ctx, a, b) {
       final ui = Ui.of(ctx);
       return Material(
-        color: Colors.transparent,
+        // Lets clicks beside the pop-up reach the background, which closes it.
+        type: MaterialType.transparency,
         child: Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Text(title, style: ui.t(30)),

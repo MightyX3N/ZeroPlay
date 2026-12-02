@@ -75,6 +75,7 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
         watchGyros()
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
+                "caps" -> result.success(caps())
                 "playing" -> {
                     playing = call.arguments as Boolean
                     if (playing) {
@@ -137,6 +138,18 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
         val sticks = d.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null &&
             d.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_JOYSTICK) != null
         return sticks && d.hasKeys(KeyEvent.KEYCODE_BUTTON_A)[0]
+    }
+
+    /**
+     * Home (which Android also makes of the Xbox button) while ZeroPlay is the home screen: during
+     * a game it opens ZeroPlay's menu instead, so that button works as it does on the Xbox.
+     * Android tells no app about Home otherwise, so this only works in home screen mode.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (playing && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            channel?.invokeMethod("home", null)
+        }
     }
 
     /** The gamepads package lists and listens to these devices only. */
@@ -274,6 +287,23 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
         val down = e.actionMasked != MotionEvent.ACTION_UP && e.actionMasked != MotionEvent.ACTION_CANCEL
         channel?.invokeMethod("touch", mapOf("device" to owner.id, "x" to x.toDouble(), "y" to y.toDouble(), "down" to down))
         return playing
+    }
+
+    /**
+     * What each controller really has, as Android reports it: a touchpad (an input device of its
+     * own with the controller's maker and model) and a gyroscope (Android 12 and newer). The
+     * controller setup shows its Touchpad and Gyro pages only for these.
+     */
+    private fun caps(): Map<String, Map<String, Boolean>> {
+        val devices: List<InputDevice> = InputDevice.getDeviceIds().toList().mapNotNull { id -> InputDevice.getDevice(id) }
+        return devices.filter { dev -> isController(dev) }.associate { d: InputDevice ->
+            val touchpad = devices.any { o: InputDevice ->
+                o.id != d.id && o.supportsSource(InputDevice.SOURCE_TOUCHPAD) &&
+                    o.vendorId == d.vendorId && o.productId == d.productId
+            } || d.supportsSource(InputDevice.SOURCE_TOUCHPAD)
+            val gyro = Build.VERSION.SDK_INT >= 31 && d.sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+            d.id.toString() to mapOf("touchpad" to touchpad, "gyro" to gyro)
+        }
     }
 
     private val gyros = HashMap<Int, SensorEventListener>()

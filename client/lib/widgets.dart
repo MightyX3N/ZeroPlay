@@ -430,3 +430,30 @@ void toast(BuildContext context, String text) {
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(ui(14))),
   ));
 }
+
+/// Every pop-up in the app: it can always be left again, whatever is used. Click outside it,
+/// press Close (top right), Escape, B on a controller, or Back on a remote.
+Future<T?> showSheet<T>({
+  required BuildContext context,
+  Color barrierColor = const Color(0xE607090D),
+  required Widget Function(BuildContext, Animation<double>, Animation<double>) pageBuilder,
+}) => showGeneralDialog<T>(
+  context: context,
+  barrierColor: barrierColor,
+  barrierDismissible: true,
+  barrierLabel: 'Close',
+  pageBuilder: (ctx, a, b) {
+    final ui = Ui.of(ctx);
+    return Stack(children: [
+      Positioned.fill(child: pageBuilder(ctx, a, b)),
+      Positioned(
+        right: ui(56),
+        top: ui(40),
+        child: FocusTraversalOrder(
+          order: const NumericFocusOrder(1e9),
+          child: Pill('Close', onTap: () => Navigator.of(ctx).maybePop()),
+        ),
+      ),
+    ]);
+  },
+);

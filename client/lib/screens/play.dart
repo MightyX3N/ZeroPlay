@@ -30,17 +30,38 @@ class _PlayScreenState extends State<PlayScreen> {
   bool _wasLive = false;
   final _first = FocusNode();
 
+  /// "Hold View + Menu for the menu", for the first seconds of the picture.
+  bool _hint = false;
+  bool _hinted = false;
+
+  void _shown() {
+    if (_hinted || !Video.i.showing) return;
+    _hinted = true;
+    setState(() => _hint = true);
+    Timer(const Duration(seconds: 6), () {
+      if (mounted) setState(() => _hint = false);
+    });
+  }
+
+  /// The menu buttons as printed on the controller in use.
+  String get _menuButtons {
+    final kind = Pads.i.pads.isEmpty ? 'xbox' : Pads.i.pads.values.first.kind;
+    return '${inputName('back', kind).$1} + ${inputName('start', kind).$1}';
+  }
+
   @override
   void initState() {
     super.initState();
     Pads.i.onMenu = _openPanel;
     Server.i.addListener(_changed);
+    Video.i.addListener(_shown);
     _changed();
   }
 
   @override
   void dispose() {
     Server.i.removeListener(_changed);
+    Video.i.removeListener(_shown);
     Pads.i.onMenu = null;
     Video.i.stop();
     super.dispose();
@@ -121,6 +142,19 @@ class _PlayScreenState extends State<PlayScreen> {
           builder: (context, _) => Stack(children: [
             if (_started) Positioned.fill(child: Center(child: AspectRatio(aspectRatio: 16 / 9, child: Video.i.view()))),
             if (!Video.i.showing) Positioned.fill(child: _waiting(ui, st, title)),
+            if (_hint && !_panel)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: ui(28),
+                child: Center(
+                  child: Container(
+                    padding: EdgeInsets.symmetric(horizontal: ui(22), vertical: ui(12)),
+                    decoration: BoxDecoration(color: const Color(0xCC07090D), borderRadius: BorderRadius.circular(999)),
+                    child: Text('Hold $_menuButtons for the menu', style: ui.t(18)),
+                  ),
+                ),
+              ),
             if (_panel) ...[
               Positioned(
                 left: ui(32),

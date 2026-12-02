@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'connect.dart';
+import 'device_web_stub.dart' if (dart.library.js_interop) 'device_web.dart';
 
 /// An app on this Android device (for the Apps tab and "On this device" games).
 class LocalApp {
@@ -24,14 +25,15 @@ class Device extends ChangeNotifier {
   Device._();
   static final i = Device._();
   static const _ch = MethodChannel('zeroplay/android');
-  static bool get android => !isWeb && defaultTargetPlatform == TargetPlatform.android;
+  static bool get android =>
+      !isWeb && defaultTargetPlatform == TargetPlatform.android;
 
   /// null when the device has no battery (or does not say).
   int? battery;
   bool charging = false;
 
   /// wifi, ethernet, mobile, or none.
-  String network = 'ethernet';
+  String network = 'unknown';
   DateTime now = DateTime.now();
   List<LocalApp> apps = const [];
   Timer? _clock, _batteryTimer;
@@ -44,42 +46,69 @@ class Device extends ChangeNotifier {
         notifyListeners();
       }
     });
-    try {
-      final b = Battery();
+    if (kIsWeb) {
       Future<void> read() async {
-        try {
-          final level = await b.batteryLevel;
-          final state = await b.batteryState;
-          // Desktops and TV boxes report "unknown" or a fixed 100 with no battery.
-          final has = state != BatteryState.unknown && !(await _noBattery());
-          battery = has ? level : null;
-          charging = state == BatteryState.charging || state == BatteryState.full;
-          notifyListeners();
-        } catch (_) {}
-      }
-
-      await read();
-      b.onBatteryStateChanged.listen((_) => read(), onError: (_) {});
-      _batteryTimer = Timer.periodic(const Duration(minutes: 1), (_) => read());
-    } catch (_) {}
-    try {
-      final c = Connectivity();
-      void set(List<ConnectivityResult> r) {
-        network = r.contains(ConnectivityResult.ethernet)
-            ? 'ethernet'
-            : r.contains(ConnectivityResult.wifi)
-            ? 'wifi'
-            : r.contains(ConnectivityResult.mobile)
-            ? 'mobile'
-            : r.contains(ConnectivityResult.none)
-            ? 'none'
-            : (isWeb ? 'unknown' : 'ethernet');
+        final b = await webBattery();
+        battery = b?.$1;
+        charging = b?.$2 ?? false;
+        network = await webNetwork() ?? 'unknown';
         notifyListeners();
       }
 
-      set(await c.checkConnectivity());
-      c.onConnectivityChanged.listen(set, onError: (_) {});
-    } catch (_) {}
+      await read();
+      _batteryTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) => read(),
+      );
+      return;
+    }
+    // The battery and network plugins talk to system services (on Linux over the system message
+    // bus) from streams of their own; without those services their errors would surface there,
+    // outside any try. The zone catches them: no service means no icon, nothing more.
+    runZonedGuarded(() async {
+      try {
+        final b = Battery();
+        Future<void> read() async {
+          try {
+            final level = await b.batteryLevel;
+            final state = await b.batteryState;
+            // Desktops and TV boxes report "unknown" or a fixed 100 with no battery.
+            final has = state != BatteryState.unknown && !(await _noBattery());
+            battery = has ? level : null;
+            charging =
+                state == BatteryState.charging || state == BatteryState.full;
+            notifyListeners();
+          } catch (_) {}
+        }
+
+        await read();
+        b.onBatteryStateChanged.listen((_) => read(), onError: (_) {});
+        _batteryTimer = Timer.periodic(
+          const Duration(minutes: 1),
+          (_) => read(),
+        );
+      } catch (_) {}
+    }, (_, _) {});
+    runZonedGuarded(() async {
+      try {
+        final c = Connectivity();
+        void set(List<ConnectivityResult> r) {
+          network = r.contains(ConnectivityResult.ethernet)
+              ? 'ethernet'
+              : r.contains(ConnectivityResult.wifi)
+              ? 'wifi'
+              : r.contains(ConnectivityResult.mobile)
+              ? 'mobile'
+              : r.contains(ConnectivityResult.none)
+              ? 'none'
+              : 'unknown';
+          notifyListeners();
+        }
+
+        set(await c.checkConnectivity());
+        c.onConnectivityChanged.listen(set, onError: (_) {});
+      } catch (_) {}
+    }, (_, _) {});
     await loadApps();
   }
 
@@ -99,7 +128,13 @@ class Device extends ChangeNotifier {
       final list = await _ch.invokeListMethod<Map>('apps') ?? const [];
       apps = [
         for (final a in list)
-          LocalApp('${a['package']}', '${a['name']}', a['game'] == true, a['icon'] as Uint8List?, a['banner'] as Uint8List?),
+          LocalApp(
+            '${a['package']}',
+            '${a['name']}',
+            a['game'] == true,
+            a['icon'] as Uint8List?,
+            a['banner'] as Uint8List?,
+          ),
       ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
       notifyListeners();
     } catch (_) {}
@@ -133,7 +168,8 @@ class Device extends ChangeNotifier {
     } catch (_) {}
   }
 
-  String get clock => '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+  String get clock =>
+      '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
   @override
   void dispose() {

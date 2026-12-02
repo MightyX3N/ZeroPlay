@@ -199,58 +199,72 @@ pub fn choose_mode(modes: &[Mode], height: u32, fps: u32) -> Option<Mode> {
         .cloned()
 }
 
-fn device_path(d: &gst::Device) -> Option<String> {
-    let props = d.properties()?;
-    for key in ["api.v4l2.path", "device.path"] {
-        if let Ok(p) = props.get::<String>(key) {
-            if p.starts_with("/dev/video") {
-                return Some(p);
-            }
-        }
-    }
-    None
+/// A V4L2 capture node as the card itself reports it.
+struct Node {
+    path: String,
+    name: String,
+    modes: Vec<Mode>,
 }
 
-fn video_devices() -> Vec<gst::Device> {
-    let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some("Video/Source"), None);
-    if monitor.start().is_err() {
+/// The /dev/video* nodes, read straight from the kernel (/sys/class/video4linux) and asked for
+/// their modes by opening them, as ffmpeg and v4l2-ctl do. GStreamer's device monitor is not used:
+/// it relies on udev's database, which a Docker container usually doesn't have, and then finds no
+/// cards at all (https://gitlab.freedesktop.org/gstreamer/gst-plugins-base/-/issues/888).
+/// Nodes that give no picture modes (metadata nodes, outputs) are left out.
+fn nodes() -> Vec<Node> {
+    let mut names: Vec<String> = std::fs::read_dir("/sys/class/video4linux")
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .unwrap_or_default();
+    names.retain(|n| n.starts_with("video"));
+    names.sort_by_key(|n| n.trim_start_matches("video").parse::<u32>().unwrap_or(u32::MAX));
+    names
+        .into_iter()
+        .filter_map(|node| {
+            let path = format!("/dev/{node}");
+            let modes = probe_modes(&path);
+            if modes.is_empty() {
+                return None;
+            }
+            let name = std::fs::read_to_string(format!("/sys/class/video4linux/{node}/name"))
+                .map(|n| n.trim().to_owned())
+                .unwrap_or_else(|_| node.clone());
+            Some(Node { path, name, modes })
+        })
+        .collect()
+}
+
+/// Opens one node and returns every mode it offers (what v4l2src reads from the driver).
+fn probe_modes(path: &str) -> Vec<Mode> {
+    let Ok(src) = gst::ElementFactory::make("v4l2src").property("device", path).build() else {
+        return Vec::new();
+    };
+    if src.set_state(gst::State::Ready).is_err() {
+        let _ = src.set_state(gst::State::Null);
         return Vec::new();
     }
-    let devices: Vec<gst::Device> = monitor.devices().into_iter().collect();
-    monitor.stop();
-    devices
+    let modes = src
+        .static_pad("src")
+        .map(|pad| pad.query_caps(None))
+        .map(|caps| modes_of(&caps))
+        .unwrap_or_default();
+    let _ = src.set_state(gst::State::Null);
+    modes
 }
 
 /// The capture cards (and cameras) the server can see.
 pub fn cards() -> Vec<Card> {
-    let mut out: Vec<Card> = video_devices()
+    nodes()
         .into_iter()
-        .filter_map(|d| {
-            let path = device_path(&d)?;
-            let modes = d.caps().map(|c| modes_of(&c)).unwrap_or_default();
-            if modes.is_empty() {
-                return None;
-            }
-            Some(Card {
-                path,
-                name: d.display_name().to_string(),
-                modes: modes.iter().map(Mode::describe).collect(),
-            })
+        .map(|n| Card {
+            path: n.path,
+            name: n.name,
+            modes: n.modes.iter().map(Mode::describe).collect(),
         })
-        .collect();
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out.dedup_by(|a, b| a.path == b.path);
-    out
+        .collect()
 }
 
 fn card_modes(path: &str) -> Vec<Mode> {
-    video_devices()
-        .into_iter()
-        .find(|d| device_path(d).as_deref() == Some(path))
-        .and_then(|d| d.caps())
-        .map(|c| modes_of(&c))
-        .unwrap_or_default()
+    probe_modes(path)
 }
 
 /// ALSA sound cards from /proc/asound/cards.
@@ -416,7 +430,13 @@ pub fn run(description: &str, video: bool, media: broadcast::Sender<MediaPacket>
                     let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
                     let mut bytes: &[u8] = map.as_slice();
                     use rtc::shared::marshal::Unmarshal;
-                    if let Ok(packet) = rtc::rtp::Packet::unmarshal(&mut bytes) {
+                    if let Ok(mut packet) = rtc::rtp::Packet::unmarshal(&mut bytes) {
+                        if video {
+                            // Every player's decoder shows pictures at once (see zeroplay_xbox::sps).
+                            if let Some(fixed) = zeroplay_xbox::sps::fix_rtp_payload(&packet.payload) {
+                                packet.payload = fixed;
+                            }
+                        }
                         if packet.header.marker && video {
                             frames.fetch_add(1, Ordering::Relaxed);
                         }
