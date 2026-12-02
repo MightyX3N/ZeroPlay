@@ -1,1269 +1,649 @@
-//! Picture (and optionally sound) from a capture card instead of the Xbox's
-//! remote play video. Remote play stays connected for the controllers.
+//! A capture card as the picture: GStreamer, inside the server.
 //!
-//! Capture cards that act like a webcam (UVC) show up as /dev/videoN. ffmpeg
-//! reads the card, encodes H.264 (on the GPU when there is one, else on the
-//! processor) and Opus, and sends RTP to two local ports. Those packets go into
-//! the same channel as the console's, so every player path works unchanged.
+//! Built for low delay:
+//! - The card's mode is picked for smoothness: the frame rate asked for (60
+//!   by default) at the stream's size, uncompressed if the card can.
+//! - A leaky one-frame queue sits in front of the encoder. When the encoder is
+//!   briefly busy, the older frame is thrown away instead of every later frame
+//!   waiting behind it (ffmpeg makes the card wait instead, and that delay
+//!   stays for good).
+//! - The encoder's buffer holds about one frame, with no B-frames, so a big
+//!   frame never piles up seconds of data.
+//! - A player that lost a packet gets a new key frame straight away (the
+//!   encoder is asked through GStreamer), not only at the next interval.
+//! - Packets go from the encoder to the players without leaving the process.
 
-use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
-use rtc::shared::marshal::Unmarshal;
-use serde::{Deserialize, Serialize};
-use tokio::io::AsyncBufReadExt;
-use tokio::net::UdpSocket;
-use tokio::process::{Child, Command};
+use anyhow::{anyhow, bail, Context, Result};
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
+use serde::Serialize;
 use tokio::sync::broadcast;
-use tokio::task::JoinHandle;
 use zeroplay_xbox::session::MediaPacket;
 
-use crate::access::Quality;
+use crate::store::Quality;
 
-/// The admin's choice, saved with the other settings.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct CaptureSettings {
-    /// /dev/videoN; `None` = the Xbox's own remote play picture.
-    pub device: Option<String>,
-    /// ALSA card id for sound; `None` = the Xbox's remote play sound.
-    pub audio: Option<String>,
-    /// Prefer the sharpest picture (e.g. 4K at 30 fps) over 60 fps.
-    #[serde(default)]
-    pub sharp: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct VideoDevice {
+/// A capture card the server can see.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Card {
     pub path: String,
     pub name: String,
-    /// The container can open it.
-    pub reachable: bool,
+    /// What it offers, for the settings screen ("1920x1080 60 fps NV12", ...).
+    pub modes: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct AudioDevice {
+/// A sound card (ALSA).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct SoundCard {
+    /// ALSA card id ("Capture").
     pub id: String,
     pub name: String,
 }
 
-/// Capture cards (and webcams) the container can see. Each card has one
-/// capture node (index 0); the others carry metadata.
-pub fn video_devices() -> Vec<VideoDevice> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/sys/class/video4linux") else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        let node = entry.file_name().to_string_lossy().to_string();
-        let index = std::fs::read_to_string(dir.join("index")).unwrap_or_default();
-        if index.trim() != "0" && !index.trim().is_empty() {
-            continue;
-        }
-        let name = std::fs::read_to_string(dir.join("name"))
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        let path = format!("/dev/{node}");
-        ensure_node(&path, &dir.join("dev").to_string_lossy());
-        let reachable = std::fs::File::open(&path).is_ok();
-        out.push(VideoDevice {
-            reachable,
-            name: if name.is_empty() { node } else { name },
-            path,
-        });
-    }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mode {
+    /// "video/x-raw" or "image/jpeg".
+    pub media: String,
+    /// NV12, YUY2, ... (raw only).
+    pub format: Option<String>,
+    pub width: i32,
+    pub height: i32,
+    /// Frames a second as a fraction.
+    pub fps: (i32, i32),
 }
 
-/// Sound cards from /proc/asound/cards (" 1 [S4K ]: USB-Audio - Cam Link 4K").
-/// Docker hides /proc/asound, so the cards are read from /sys (with
-/// /proc/asound as a fallback).
-pub fn audio_devices() -> Vec<AudioDevice> {
+impl Mode {
+    fn rate(&self) -> f64 {
+        self.fps.0 as f64 / self.fps.1.max(1) as f64
+    }
+
+    pub fn describe(&self) -> String {
+        format!(
+            "{}x{} {:.0} fps {}",
+            self.width,
+            self.height,
+            self.rate(),
+            self.format.as_deref().unwrap_or("MJPEG")
+        )
+    }
+
+    fn caps(&self) -> String {
+        let mut c = format!(
+            "{},width={},height={},framerate={}/{}",
+            self.media, self.width, self.height, self.fps.0, self.fps.1
+        );
+        if let Some(f) = &self.format {
+            c.push_str(&format!(",format={f}"));
+        }
+        c
+    }
+}
+
+pub fn init() -> Result<()> {
+    gst::init().context("GStreamer could not start")
+}
+
+fn fractions(s: &gst::StructureRef, field: &str) -> Vec<(i32, i32)> {
+    if let Ok(f) = s.get::<gst::Fraction>(field) {
+        return vec![(f.numer(), f.denom())];
+    }
+    if let Ok(list) = s.get::<gst::List>(field) {
+        return list
+            .iter()
+            .filter_map(|v| v.get::<gst::Fraction>().ok())
+            .map(|f| (f.numer(), f.denom()))
+            .collect();
+    }
+    if let Ok(range) = s.get::<gst::FractionRange>(field) {
+        // Offer the common rates inside the range.
+        let (min, max) = (range.min(), range.max());
+        let lo = min.numer() as f64 / min.denom().max(1) as f64;
+        let hi = max.numer() as f64 / max.denom().max(1) as f64;
+        return [120, 60, 50, 30]
+            .into_iter()
+            .filter(|r| (*r as f64) >= lo && (*r as f64) <= hi)
+            .map(|r| (r, 1))
+            .collect();
+    }
+    Vec::new()
+}
+
+fn ints(s: &gst::StructureRef, field: &str) -> Vec<i32> {
+    if let Ok(v) = s.get::<i32>(field) {
+        return vec![v];
+    }
+    if let Ok(list) = s.get::<gst::List>(field) {
+        return list.iter().filter_map(|v| v.get::<i32>().ok()).collect();
+    }
+    Vec::new()
+}
+
+/// Every mode in a card's caps.
+pub fn modes_of(caps: &gst::CapsRef) -> Vec<Mode> {
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir("/sys/class/sound") {
-        for entry in entries.flatten() {
-            let node = entry.file_name().to_string_lossy().to_string();
-            if !node.starts_with("card") {
+    for s in caps.iter() {
+        let media = s.name().to_string();
+        if media != "video/x-raw" && media != "image/jpeg" {
+            continue;
+        }
+        let formats: Vec<Option<String>> = if media == "video/x-raw" {
+            if let Ok(f) = s.get::<String>("format") {
+                vec![Some(f)]
+            } else if let Ok(list) = s.get::<gst::List>("format") {
+                list.iter().filter_map(|v| v.get::<String>().ok()).map(Some).collect()
+            } else {
                 continue;
             }
-            let dir = entry.path();
-            let Ok(id) = std::fs::read_to_string(dir.join("id")) else {
-                continue;
-            };
-            let id = id.trim().to_owned();
-            // The USB product name, if it is a USB card.
-            let name = ["device/../product", "device/product"]
-                .iter()
-                .find_map(|p| std::fs::read_to_string(dir.join(p)).ok())
-                .map(|n| n.trim().to_owned())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| id.clone());
-            out.push(AudioDevice { id, name });
+        } else {
+            vec![None]
+        };
+        for format in &formats {
+            for width in ints(s, "width") {
+                for height in ints(s, "height") {
+                    for fps in fractions(s, "framerate") {
+                        let m = Mode {
+                            media: media.clone(),
+                            format: format.clone(),
+                            width,
+                            height,
+                            fps,
+                        };
+                        if !out.contains(&m) {
+                            out.push(m);
+                        }
+                    }
+                }
+            }
         }
     }
-    if out.is_empty() {
-        out =
-            parse_asound_cards(&std::fs::read_to_string("/proc/asound/cards").unwrap_or_default());
-    }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
-/// The USB device a /sys class entry belongs to (the parent of its interface).
-fn usb_device(class_dir: &str) -> Option<std::path::PathBuf> {
-    let interface = std::fs::canonicalize(format!("{class_dir}/device")).ok()?;
-    interface.parent().map(|p| p.to_path_buf())
+/// The best mode for the stream: as close to the wanted frame rate as the
+/// card has (never more than it: 120 would only double the work), at the
+/// stream's size or the next size up, uncompressed when the card can.
+pub fn choose_mode(modes: &[Mode], height: u32, fps: u32) -> Option<Mode> {
+    let height = height as i32;
+    let fps = fps as f64;
+    let format_rank = |m: &Mode| match m.format.as_deref() {
+        Some("NV12") => 3,
+        Some("YUY2") | Some("UYVY") | Some("I420") => 2,
+        Some(_) => 1,
+        None => 0, // MJPEG has to be decoded first
+    };
+    modes
+        .iter()
+        .filter(|m| m.height >= 480)
+        .max_by(|a, b| {
+            let key = |m: &Mode| {
+                let rate = m.rate();
+                // Closest to the wanted rate without going over (within 1 fps).
+                let rate_score = if rate <= fps + 1.0 { -(fps - rate).abs() } else { -1000.0 - rate };
+                // Exactly the stream's height is best; bigger is next (scaled
+                // down); smaller is last.
+                let size_score = if m.height == height {
+                    0
+                } else if m.height > height {
+                    -(m.height - height)
+                } else {
+                    -100_000 + m.height
+                };
+                ((rate_score * 10.0) as i64, size_score, format_rank(m))
+            };
+            key(a).cmp(&key(b))
+        })
+        .cloned()
 }
 
-/// The sound card on the same USB device as a capture card.
-pub fn sound_of_card(video_path: &str) -> Option<AudioDevice> {
-    let node = video_path.strip_prefix("/dev/")?;
-    let usb = usb_device(&format!("/sys/class/video4linux/{node}"))?;
-    let entries = std::fs::read_dir("/sys/class/sound").ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with("card") {
-            continue;
-        }
-        if usb_device(&entry.path().to_string_lossy()) == Some(usb.clone()) {
-            let id = std::fs::read_to_string(entry.path().join("id"))
-                .ok()?
-                .trim()
-                .to_owned();
-            return audio_devices().into_iter().find(|a| a.id == id);
+fn device_path(d: &gst::Device) -> Option<String> {
+    let props = d.properties()?;
+    for key in ["api.v4l2.path", "device.path"] {
+        if let Ok(p) = props.get::<String>(key) {
+            if p.starts_with("/dev/video") {
+                return Some(p);
+            }
         }
     }
     None
 }
 
-fn parse_asound_cards(text: &str) -> Vec<AudioDevice> {
+fn video_devices() -> Vec<gst::Device> {
+    let monitor = gst::DeviceMonitor::new();
+    monitor.add_filter(Some("Video/Source"), None);
+    if monitor.start().is_err() {
+        return Vec::new();
+    }
+    let devices: Vec<gst::Device> = monitor.devices().into_iter().collect();
+    monitor.stop();
+    devices
+}
+
+/// The capture cards (and cameras) the server can see.
+pub fn cards() -> Vec<Card> {
+    let mut out: Vec<Card> = video_devices()
+        .into_iter()
+        .filter_map(|d| {
+            let path = device_path(&d)?;
+            let modes = d.caps().map(|c| modes_of(&c)).unwrap_or_default();
+            if modes.is_empty() {
+                return None;
+            }
+            Some(Card {
+                path,
+                name: d.display_name().to_string(),
+                modes: modes.iter().map(Mode::describe).collect(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.dedup_by(|a, b| a.path == b.path);
+    out
+}
+
+fn card_modes(path: &str) -> Vec<Mode> {
+    video_devices()
+        .into_iter()
+        .find(|d| device_path(d).as_deref() == Some(path))
+        .and_then(|d| d.caps())
+        .map(|c| modes_of(&c))
+        .unwrap_or_default()
+}
+
+/// ALSA sound cards from /proc/asound/cards.
+pub fn sound_cards() -> Vec<SoundCard> {
+    let text = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    parse_asound_cards(&text)
+}
+
+fn parse_asound_cards(text: &str) -> Vec<SoundCard> {
+    // " 1 [Capture        ]: USB-Audio - JVA14-Capture"
     text.lines()
         .filter_map(|line| {
-            let (_, rest) = line.split_once('[')?;
-            let (id, rest) = rest.split_once(']')?;
-            let name = rest.split_once(" - ").map(|(_, n)| n).unwrap_or(rest);
-            let name = name.trim_start_matches(':').trim();
-            Some(AudioDevice {
-                id: id.trim().to_owned(),
-                name: name.to_owned(),
-            })
+            let open = line.find('[')?;
+            let close = line.find(']')?;
+            let id = line[open + 1..close].trim().to_owned();
+            let name = line[close + 1..]
+                .split_once(" - ")
+                .map(|(_, n)| n.trim().to_owned())
+                .unwrap_or_else(|| id.clone());
+            if id.is_empty() {
+                return None;
+            }
+            Some(SoundCard { id, name })
         })
         .collect()
 }
 
-/// The sound card that belongs to a capture card, by a shared word in the names.
-pub fn matching_audio(video_name: &str) -> Option<AudioDevice> {
-    let words: Vec<String> = video_name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 3)
-        .map(str::to_lowercase)
-        .collect();
-    audio_devices().into_iter().find(|a| {
-        let name = a.name.to_lowercase();
-        words.iter().any(|w| name.contains(w.as_str()))
-    })
-}
-
-/// A GPU ffmpeg can encode on.
-pub fn gpu() -> Option<&'static str> {
-    let path = "/dev/dri/renderD128";
-    ensure_node(path, "/sys/class/drm/renderD128/dev");
-    (Path::new(path).exists() && std::fs::File::open(path).is_ok()).then_some(path)
-}
-
-/// Which graphics chip the NAS has, e.g. "Intel 0x46d1".
-pub fn gpu_model() -> String {
-    let read = |f: &str| {
-        std::fs::read_to_string(format!("/sys/class/drm/renderD128/device/{f}"))
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_default()
+/// The sound card that is part of the same USB device as a capture card.
+pub fn sound_of_card(video_path: &str) -> Option<SoundCard> {
+    let node = video_path.strip_prefix("/dev/")?;
+    let usb = |class: &str| -> Option<std::path::PathBuf> {
+        let dev = std::fs::canonicalize(format!("/sys/class/{class}/device")).ok()?;
+        // The USB device holds the interfaces: go up from the interface.
+        dev.parent().map(|p| p.to_path_buf())
     };
-    let vendor = match read("vendor").as_str() {
-        "0x8086" => "Intel".to_owned(),
-        "0x1002" => "AMD".to_owned(),
-        "0x10de" => "NVIDIA".to_owned(),
-        other => other.to_owned(),
-    };
-    let driver = std::fs::read_link("/sys/class/drm/renderD128/device/driver")
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-        .unwrap_or_default();
-    format!("{vendor} {} (kernel driver {driver})", read("device"))
-}
-
-/// Finds a VA-API driver that starts on this graphics chip: the automatic
-/// choice first, then each one by name. `Ok(None)` = the automatic choice.
-async fn vaapi_driver() -> std::result::Result<Option<&'static str>, String> {
-    let mut said = String::new();
-    for name in [None, Some("iHD"), Some("i965"), Some("radeonsi")] {
-        let mut command = Command::new("ffmpeg");
-        if let Some(name) = name {
-            command.env("LIBVA_DRIVER_NAME", name);
-        }
-        let output = command
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-init_hw_device",
-                "vaapi=va:/dev/dri/renderD128",
-                "-f",
-                "lavfi",
-                "-i",
-                "nullsrc=s=64x64",
-                "-frames:v",
-                "1",
-                "-f",
-                "null",
-                "-",
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .await;
-        match output {
-            Ok(o) if o.status.success() => {
-                println!(
-                    "[capture] graphics driver works: {}",
-                    name.unwrap_or("automatic")
-                );
-                return Ok(name);
-            }
-            Ok(o) => {
-                let text = String::from_utf8_lossy(&o.stderr);
-                if let Some(line) = text.lines().find(|l| !l.trim().is_empty()) {
-                    said = line.to_owned();
-                }
-            }
-            Err(e) => said = e.to_string(),
-        }
-    }
-    let why = format!(
-        "no graphics driver starts on this chip: {} — {said}",
-        gpu_model()
-    );
-    println!("[capture] {why}");
-    Err(why)
-}
-
-/// Makes a device node the container lacks, from the kernel's numbers in
-/// /sys (the NAS shows the card in /sys even when /dev was not shared).
-fn ensure_node(path: &str, sys_dev: &str) {
-    if Path::new(path).exists() {
-        return;
-    }
-    let Ok(numbers) = std::fs::read_to_string(sys_dev) else {
-        return;
-    };
-    let Some((major, minor)) = numbers.trim().split_once(':') else {
-        return;
-    };
-    if let Some(parent) = Path::new(path).parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let made = std::process::Command::new("mknod")
-        .args([path, "c", major, minor])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if made {
-        println!("[capture] made {path} ({major}:{minor})");
-    }
-}
-
-/// The nodes for a capture card and the sound cards.
-fn ensure_nodes(device: &str) {
-    if let Some(name) = device.strip_prefix("/dev/") {
-        ensure_node(device, &format!("/sys/class/video4linux/{name}/dev"));
-    }
-    if let Ok(entries) = std::fs::read_dir("/sys/class/sound") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("control") || name.starts_with("pcm") {
-                ensure_node(
-                    &format!("/dev/snd/{name}"),
-                    &format!("/sys/class/sound/{name}/dev"),
-                );
-            }
-        }
-    }
-}
-
-/// Checks the container may open the card, with a message saying what to do.
-fn check_access(device: &str) -> Result<()> {
-    ensure_nodes(device);
-    match std::fs::File::open(device) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-            "The NAS sees the capture card, but ZeroPlay's container cannot reach {device}. Add the capture card lines from the compose file (/dev:/dev and device_cgroup_rules) to the container and recreate it."
-        ),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(1) => bail!(
-            "The container is not allowed to use {device}. Add the device_cgroup_rules lines from the compose file to the container and recreate it."
-        ),
-        Err(e) => bail!("Could not open {device}: {e}"),
-    }
-}
-
-/// One input format the card offers.
-#[derive(Debug, PartialEq)]
-struct Format {
-    name: String,
-    raw: bool,
-    sizes: Vec<(u32, u32)>,
-}
-
-/// Parses `ffmpeg -f v4l2 -list_formats all` output.
-fn parse_formats(text: &str) -> Vec<Format> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let raw = line.contains("Raw");
-        if !raw && !line.contains("Compressed") {
+    let video_usb = usb(&format!("video4linux/{node}"))?;
+    for entry in std::fs::read_dir("/sys/class/sound").ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("card") {
             continue;
         }
-        let parts: Vec<&str> = line.split(" : ").collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        // The format name is the first word after "Raw :" / "Compressed:".
-        let keyword = if raw { "Raw" } else { "Compressed" };
-        let after = line.split_once(keyword).map(|(_, rest)| rest).unwrap_or("");
-        let name = after
-            .trim_start_matches(|c: char| c == ':' || c.is_whitespace())
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_owned();
-        let sizes = parts[parts.len() - 1]
-            .split_whitespace()
-            .filter_map(|s| {
-                let (w, h) = s.split_once('x')?;
-                Some((w.parse().ok()?, h.parse().ok()?))
-            })
-            .collect();
-        out.push(Format { name, raw, sizes });
-    }
-    out
-}
-
-/// The input to ask the card for: 1080p MJPEG when the card offers it, else
-/// 1080p uncompressed; else the largest size it has. Cards that offer both
-/// are usually on USB 2, where uncompressed 1080p runs at about 5 frames a
-/// second; cards that only send uncompressed (USB 3) do 60.
-fn choose_format(formats: &[Format]) -> Option<(String, (u32, u32))> {
-    let usable = |f: &&Format| {
-        matches!(
-            f.name.as_str(),
-            "nv12" | "yuyv422" | "uyvy422" | "yuv420p" | "mjpeg"
-        )
-    };
-    let full = (1920, 1080);
-    let with_full = |raw: bool| {
-        formats
-            .iter()
-            .filter(usable)
-            .find(|f| f.raw == raw && f.sizes.contains(&full))
-            .map(|f| (f.name.clone(), full))
-    };
-    with_full(false).or_else(|| with_full(true)).or_else(|| {
-        formats
-            .iter()
-            .filter(usable)
-            .flat_map(|f| f.sizes.iter().map(move |s| (f.name.clone(), *s)))
-            .max_by_key(|(_, (w, h))| w * h)
-    })
-}
-
-/// One mode a card can send: format, size and frame rate.
-#[derive(Clone, Debug, PartialEq)]
-struct Mode {
-    /// ffmpeg's name for the format (mjpeg, yuyv422, nv12, ...).
-    format: String,
-    width: u32,
-    height: u32,
-    fps: f64,
-}
-
-impl Mode {
-    fn key(&self) -> String {
-        format!(
-            "{}x{} {} {}",
-            self.width, self.height, self.format, self.fps
-        )
-    }
-
-    fn raw(&self) -> bool {
-        self.format != "mjpeg"
-    }
-}
-
-/// Parses `v4l2-ctl --list-formats-ext`.
-fn parse_modes(text: &str) -> Vec<Mode> {
-    let mut out = Vec::new();
-    let mut format: Option<String> = None;
-    let mut size: Option<(u32, u32)> = None;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') && line.contains("]: '") {
-            let fourcc = line.split('\'').nth(1).unwrap_or("");
-            format = match fourcc {
-                "MJPG" => Some("mjpeg"),
-                "YUYV" => Some("yuyv422"),
-                "UYVY" => Some("uyvy422"),
-                "NV12" => Some("nv12"),
-                "YU12" => Some("yuv420p"),
-                _ => None,
-            }
-            .map(str::to_owned);
-            size = None;
-        } else if let Some(rest) = line.strip_prefix("Size: Discrete ") {
-            size = rest
-                .split_once('x')
-                .and_then(|(w, h)| Some((w.parse().ok()?, h.trim().parse().ok()?)));
-        } else if line.starts_with("Interval:") {
-            let fps = line
-                .split('(')
-                .nth(1)
-                .and_then(|r| r.split_whitespace().next())
-                .and_then(|n| n.parse::<f64>().ok());
-            if let (Some(format), Some((width, height)), Some(fps)) = (&format, size, fps) {
-                out.push(Mode {
-                    format: format.clone(),
-                    width,
-                    height,
-                    fps,
-                });
-            }
+        if usb(&format!("sound/{name}")).as_ref() == Some(&video_usb) {
+            let number: usize = name.trim_start_matches("card").parse().ok()?;
+            let id = std::fs::read_to_string(format!("/sys/class/sound/{name}/id")).ok()?;
+            let id = id.trim().to_owned();
+            let cards = sound_cards();
+            return cards
+                .into_iter()
+                .find(|c| c.id == id)
+                .or(Some(SoundCard { id: id.clone(), name: format!("card {number}") }));
         }
     }
-    out
+    None
 }
 
-/// The best real mode for games: smooth first (50+ fps, then 25+), then the
-/// biggest picture up to 1080p, then uncompressed over MJPEG.
-/// With `sharp`, the biggest picture wins as long as it has at least 24 fps
-/// (4K30 over 1440p60).
-fn choose_mode(modes: &[Mode], sharp: bool) -> Option<Mode> {
-    let bucket = |fps: f64| {
-        if fps >= 49.0 {
-            2
-        } else if fps >= 24.0 {
-            1
-        } else {
-            0
-        }
-    };
-    // HD first (an SD mode like 720x576 looks blurry however smooth it is),
-    // then smooth (50+ fps), then the biggest picture up to 4K, then
-    // uncompressed, then the frame rate nearest 60 (120 doubles the work and
-    // halves each frame's share of the bitrate, for screens that show 60).
-    let key = |m: &Mode| {
-        (
-            m.height >= 720,
-            if sharp {
-                bucket(m.fps).min(1)
-            } else {
-                bucket(m.fps)
-            },
-            m.width * m.height,
-            m.raw(),
-            10_000 - ((m.fps - 60.0).abs() * 100.0).min(10_000.0) as u32,
-        )
-    };
-    modes
-        .iter()
-        .filter(|m| m.height <= 2160)
-        .max_by(|a, b| key(a).cmp(&key(b)))
-        .cloned()
-}
-
-async fn card_modes(device: &str) -> Vec<Mode> {
-    let output = Command::new("v4l2-ctl")
-        .args(["--list-formats-ext", "-d", device])
-        .stdin(Stdio::null())
-        .output()
-        .await;
-    match output {
-        Ok(output) => parse_modes(&String::from_utf8_lossy(&output.stdout)),
-        Err(_) => Vec::new(),
-    }
-}
-
-async fn card_formats(device: &str) -> Vec<Format> {
-    let output = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-f",
-            "v4l2",
-            "-list_formats",
-            "all",
-            "-i",
-            device,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .await;
-    match output {
-        Ok(output) => parse_formats(&String::from_utf8_lossy(&output.stderr)),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Video bitrate per quality, in kbit/s, and whether to scale to 720p.
-/// Video bitrate in kbit/s, and the size to scale down to (if the card's
-/// picture is bigger): Max keeps the card's picture (up to 4K), High is at
-/// most 1080p, Medium and Low 720p.
-fn video_settings(quality: Quality, source_height: u32) -> (u32, Option<(u32, u32)>) {
-    let cap = match quality {
-        Quality::Max => None,
-        Quality::High => Some((1920, 1080)),
-        Quality::Medium | Quality::Low => Some((1280, 720)),
-    };
-    let scale = cap.filter(|(_, h)| source_height > *h);
-    let height = scale.map(|(_, h)| h).unwrap_or(source_height);
-    let kbps = match quality {
-        Quality::Max if height >= 2160 => 40_000,
-        Quality::Max if height >= 1440 => 28_000,
-        Quality::Max => 20_000,
-        Quality::High => 12_000,
-        Quality::Medium => 6_000,
-        Quality::Low => 2_500,
-    };
-    (kbps, scale)
+fn has(element: &str) -> bool {
+    gst::ElementFactory::find(element).is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Encoder {
-    Gpu,
-    /// The graphics chip's low-power encoder (VDENC): newer Intel chips only
-    /// have this one for H.264.
+pub enum Encoder {
+    /// The graphics chip (VA-API), low-power mode first where it exists.
     GpuLowPower,
+    Gpu,
+    /// The processor (x264).
     Cpu,
 }
 
-/// The ffmpeg arguments for one encoder.
-fn ffmpeg_args(
-    input: &[String],
-    audio: Option<&str>,
-    encoder: Encoder,
-    quality: Quality,
-    video_port: u16,
-    audio_port: u16,
-    preset: &str,
-    source_height: u32,
-) -> Vec<String> {
-    let (kbps, scale) = video_settings(quality, source_height);
-    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    if encoder != Encoder::Cpu {
-        args.extend([
-            "-vaapi_device".into(),
-            gpu().unwrap_or("/dev/dri/renderD128").into(),
-        ]);
-    }
-    args.extend(input.iter().cloned());
-    if let Some(card) = audio {
-        args.extend(
-            [
-                "-f",
-                "alsa",
-                "-thread_queue_size",
-                "1024",
-                "-ac",
-                "2",
-                "-ar",
-                "48000",
-                "-i",
-            ]
-            .iter()
-            .map(|s| s.to_string()),
-        );
-        args.push(format!("plughw:CARD={card}"));
-    }
-    // Real frames only: no repeats to fill a frame rate (they hid that the
-    // card sent few pictures, and add delay).
-    args.extend([
-        "-map".into(),
-        "0:v:0".into(),
-        "-fps_mode".into(),
-        "passthrough".into(),
-    ]);
-    let rate = format!("{kbps}k");
-    let buffer = format!("{}k", kbps / 2);
-    match encoder {
-        Encoder::Gpu | Encoder::GpuLowPower => {
-            if encoder == Encoder::GpuLowPower {
-                args.extend(["-low_power".into(), "1".into()]);
-            }
-            let filter = match scale {
-                Some((w, h)) => format!("format=nv12,hwupload,scale_vaapi=w={w}:h={h}"),
-                None => "format=nv12,hwupload".to_owned(),
-            };
-            args.extend(["-vf".into(), filter]);
-            args.extend(
-                [
-                    "-c:v",
-                    "h264_vaapi",
-                    "-profile:v",
-                    "main",
-                    "-bf",
-                    "0",
-                    "-g",
-                    "60",
-                    "-rc_mode",
-                    "CBR",
-                    "-async_depth",
-                    "1",
-                ]
-                .iter()
-                .map(|s| s.to_string()),
-            );
-        }
-        Encoder::Cpu => {
-            if let Some((w, h)) = scale {
-                args.extend(["-vf".into(), format!("scale={w}:{h}")]);
-            }
-            args.extend(
-                [
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    preset,
-                    "-tune",
-                    "zerolatency",
-                    "-profile:v",
-                    "main",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-bf",
-                    "0",
-                    "-g",
-                    "60",
-                ]
-                .iter()
-                .map(|s| s.to_string()),
-            );
+impl Encoder {
+    pub fn name(self) -> &'static str {
+        match self {
+            Encoder::GpuLowPower | Encoder::Gpu => "graphics chip",
+            Encoder::Cpu => "processor",
         }
     }
-    args.extend([
-        "-b:v".into(),
-        rate.clone(),
-        "-maxrate".into(),
-        rate,
-        "-bufsize".into(),
-        buffer,
-        // The picture settings (SPS/PPS) with every key frame, inside the
-        // stream: players never see ffmpeg's SDP.
-        "-bsf:v".into(),
-        "dump_extra=freq=keyframe".into(),
-        "-f".into(),
-        "rtp".into(),
-        "-payload_type".into(),
-        "102".into(),
-        format!("rtp://127.0.0.1:{video_port}?pkt_size=1200"),
-    ]);
-    if audio.is_some() {
-        args.extend(
-            [
-                "-map",
-                "1:a:0",
-                "-c:a",
-                "libopus",
-                "-b:a",
-                "128k",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "-application",
-                "lowdelay",
-                "-frame_duration",
-                "10",
-                "-f",
-                "rtp",
-                "-payload_type",
-                "111",
-            ]
-            .iter()
-            .map(|s| s.to_string()),
-        );
-        args.push(format!("rtp://127.0.0.1:{audio_port}?pkt_size=1200"));
+}
+
+/// The video part of the pipeline, after the source.
+pub fn video_chain(mode: Option<&Mode>, encoder: Encoder, width: i32, height: i32, fps: u32, kbps: u32) -> String {
+    let decode = match mode {
+        Some(m) if m.format.is_none() => "jpegparse ! jpegdec ! ",
+        _ => "",
+    };
+    // One frame of buffer: at 60 fps and 20 Mbit/s, about 333 kbit.
+    let frame_kbits = (kbps / fps.max(1)).max(50);
+    // A key frame every 2 seconds as a fallback; players ask for one when they need it.
+    let gop = fps * 2;
+    let leaky = "queue leaky=downstream max-size-buffers=1 max-size-bytes=0 max-size-time=0";
+    let encode = match encoder {
+        Encoder::GpuLowPower | Encoder::Gpu => format!(
+            "vapostproc ! video/x-raw(memory:VAMemory),format=NV12,width={width},height={height} ! \
+             {} rate-control=cbr bitrate={kbps} cpb-size={frame_kbits} key-int-max={gop} b-frames=0 ref-frames=1 target-usage=7 ! \
+             video/x-h264,profile=main",
+            if encoder == Encoder::GpuLowPower { "vah264lpenc" } else { "vah264enc" }
+        ),
+        Encoder::Cpu => format!(
+            "videoconvert ! videoscale ! video/x-raw,format=I420,width={width},height={height} ! \
+             x264enc tune=zerolatency speed-preset={} bitrate={kbps} vbv-buf-capacity={} key-int-max={gop} bframes=0 sliced-threads=true ! \
+             video/x-h264,profile=main",
+            if (width as u64) * (height as u64) * (fps as u64) > 1280 * 720 * 60 { "ultrafast" } else { "superfast" },
+            (1000 / fps.max(1)).max(1),
+        ),
+    };
+    format!(
+        "{decode}{leaky} ! {encode} ! h264parse config-interval=-1 ! \
+         rtph264pay pt=96 mtu=1200 config-interval=-1 aggregate-mode=zero-latency ! \
+         appsink name=out sync=false max-buffers=256 drop=true"
+    )
+}
+
+pub fn sound_chain() -> &'static str {
+    "queue leaky=downstream max-size-buffers=4 max-size-bytes=0 max-size-time=0 ! audioconvert ! \
+     audioresample ! audio/x-raw,rate=48000,channels=2 ! \
+     opusenc bitrate=160000 frame-size=10 ! rtpopuspay pt=111 ! \
+     appsink name=out sync=false max-buffers=256 drop=true"
+}
+
+/// A running pipeline whose packets go to the players.
+pub struct Running {
+    pipeline: gst::Pipeline,
+    sink: gst_app::AppSink,
+    /// Whole video frames sent so far.
+    #[allow(dead_code)]
+    pub frames: Arc<AtomicU32>,
+}
+
+impl Running {
+    pub fn keyframe(&self) {
+        let event = gstreamer_video::UpstreamForceKeyUnitEvent::builder()
+            .all_headers(true)
+            .build();
+        self.sink.send_event(event);
     }
-    args
 }
 
-/// A running capture. Stops ffmpeg when dropped.
-pub struct Capture {
-    children: Vec<Child>,
-    tasks: Vec<JoinHandle<()>>,
-    pub encoder: &'static str,
-    /// Sound comes from the card (else the Xbox's sound is used).
-    pub sound: bool,
-    /// Frames a second leaving the encoder right now.
-    pub fps: Arc<AtomicU32>,
-    /// What the card is asked to send, e.g. "1920x1080 mjpeg".
-    pub input: String,
-    /// Why the graphics chip was not used, when it was tried.
-    pub gpu_error: Option<String>,
-    /// Why the card's sound is not used, when it was asked for.
-    pub sound_error: Option<String>,
-    /// The card mode in use ("1920x1080 mjpeg 60") and its promised frame rate.
-    pub mode_key: Option<String>,
-    /// Every mode the card lists, for the admin.
-    pub offers: String,
-    pub expected_fps: f64,
-}
-
-impl Drop for Capture {
+impl Drop for Running {
     fn drop(&mut self) {
-        for child in &mut self.children {
-            let _ = child.start_kill();
-        }
-        for task in &self.tasks {
-            task.abort();
-        }
+        let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
 
-/// The card's sound as Opus RTP, in its own ffmpeg.
-async fn start_sound(
-    card: &str,
-    socket: UdpSocket,
-    media: broadcast::Sender<MediaPacket>,
-) -> Result<(Child, JoinHandle<()>)> {
-    let port = socket.local_addr()?.port();
-    let mut args: Vec<String> = [
-        "-hide_banner",
-        "-loglevel",
-        "warning",
-        "-nostdin",
-        "-f",
-        "alsa",
-        "-thread_queue_size",
-        "1024",
-        "-ac",
-        "2",
-        "-ar",
-        "48000",
-        "-i",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    args.push(format!("plughw:CARD={card}"));
-    args.extend(
-        [
-            // The card's sound timing jumps; resampling smooths it out
-            // instead of clicks and gaps.
-            "-af",
-            "aresample=async=1000:first_pts=0",
-            "-c:a",
-            "libopus",
-            "-b:a",
-            "160k",
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            "-application",
-            "audio",
-            "-frame_duration",
-            "20",
-            "-f",
-            "rtp",
-            "-payload_type",
-            "111",
-        ]
-        .iter()
-        .map(|s| s.to_string()),
-    );
-    args.push(format!("rtp://127.0.0.1:{port}?pkt_size=1200"));
-    let mut child = Command::new("ffmpeg")
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("ffmpeg is missing")?;
-    if let Some(stderr) = child.stderr.take() {
-        tokio::spawn(async move {
-            let mut lines = tokio::io::BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                println!("[capture sound] {line}");
-            }
-        });
+/// Starts a pipeline and waits until its first packet (or its error).
+pub fn run(description: &str, video: bool, media: broadcast::Sender<MediaPacket>) -> Result<Running> {
+    let pipeline = gst::parse::launch(description)
+        .map_err(|e| anyhow!("{e}"))?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| anyhow!("not a pipeline"))?;
+    let sink = pipeline
+        .by_name("out")
+        .context("no output")?
+        .downcast::<gst_app::AppSink>()
+        .map_err(|_| anyhow!("output is not an appsink"))?;
+    let frames = Arc::new(AtomicU32::new(0));
+    let (first_tx, first_rx) = std::sync::mpsc::channel::<()>();
+    {
+        let frames = frames.clone();
+        let first = std::sync::Mutex::new(Some(first_tx));
+        sink.set_callbacks(
+            gst_app::AppSinkCallbacks::builder()
+                .new_sample(move |s| {
+                    let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                    let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+                    let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
+                    let mut bytes: &[u8] = map.as_slice();
+                    use rtc::shared::marshal::Unmarshal;
+                    if let Ok(packet) = rtc::rtp::Packet::unmarshal(&mut bytes) {
+                        if packet.header.marker && video {
+                            frames.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let _ = media.send(if video {
+                            MediaPacket::Video(packet)
+                        } else {
+                            MediaPacket::Audio(packet)
+                        });
+                        if let Some(tx) = first.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                    Ok(gst::FlowSuccess::Ok)
+                })
+                .build(),
+        );
     }
-    let mut probe = [0u8; 2048];
-    match tokio::time::timeout(Duration::from_secs(5), socket.peek_from(&mut probe)).await {
-        Ok(Ok(_)) => Ok((
-            child,
-            pump(socket, media, false, Arc::new(AtomicU32::new(0))),
-        )),
-        _ => {
-            let _ = child.start_kill();
-            bail!("no sound packets from {card}")
+    pipeline
+        .set_state(gst::State::Playing)
+        .map_err(|_| anyhow!("the pipeline would not start"))?;
+    let bus = pipeline.bus().context("no bus")?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if first_rx.try_recv().is_ok() {
+            break;
         }
-    }
-}
-
-/// Reads RTP from a local port into the media channel.
-/// Counts whole frames (RTP marker bits) into `fps`, once a second.
-fn pump(
-    socket: UdpSocket,
-    media: broadcast::Sender<MediaPacket>,
-    video: bool,
-    fps: Arc<AtomicU32>,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut buf = vec![0u8; 2048];
-        let mut frames = 0u32;
-        let mut since = std::time::Instant::now();
-        loop {
-            let Ok(n) = socket.recv(&mut buf).await else {
-                return;
+        if Instant::now() > deadline {
+            let _ = pipeline.set_state(gst::State::Null);
+            bail!("no packets within 8 seconds");
+        }
+        if let Some(msg) = bus.timed_pop_filtered(
+            gst::ClockTime::from_mseconds(50),
+            &[gst::MessageType::Error, gst::MessageType::Eos],
+        ) {
+            let text = match msg.view() {
+                gst::MessageView::Error(e) => format!("{} ({:?})", e.error(), e.debug()),
+                _ => "the source ended".to_owned(),
             };
-            let mut bytes = &buf[..n];
-            if let Ok(packet) = rtc::rtp::packet::Packet::unmarshal(&mut bytes) {
-                if packet.header.marker {
-                    frames += 1;
-                }
-                if since.elapsed() >= Duration::from_secs(1) {
-                    fps.store(frames, Ordering::Relaxed);
-                    frames = 0;
-                    since = std::time::Instant::now();
-                }
-                let _ = media.send(if video {
-                    MediaPacket::Video(packet)
-                } else {
-                    MediaPacket::Audio(packet)
-                });
-            }
+            let _ = pipeline.set_state(gst::State::Null);
+            bail!("{text}");
         }
-    })
+    }
+    Ok(Running { pipeline, sink, frames })
 }
 
-/// Starts capturing from `device` (sound from ALSA card `audio` if given).
-/// Tries the GPU encoder first when there is one, then the processor.
-pub async fn start(
+/// The capture card as a running picture (and sound).
+pub struct Capture {
+    pub video: Running,
+    /// Kept so the sound pipeline runs as long as the picture.
+    #[allow(dead_code)]
+    pub sound: Option<Running>,
+    pub encoder: Encoder,
+    pub mode: Option<Mode>,
+    /// Why there is no sound, when there is none.
+    pub sound_error: Option<String>,
+}
+
+pub fn start(
     device: &str,
     audio: Option<&str>,
     quality: Quality,
+    fps: u32,
     media: broadcast::Sender<MediaPacket>,
-    skip: &[String],
-    sharp: bool,
 ) -> Result<Capture> {
-    check_access(device)?;
-    let mut input: Vec<String> = [
-        "-f",
-        "v4l2",
-        // A short queue: a late frame is dropped instead of every later
-        // frame waiting behind it (that delay only grew).
-        "-thread_queue_size",
-        "4",
-        "-fflags",
-        "nobuffer",
-        "-flags",
-        "low_delay",
-        "-probesize",
-        "32",
-        "-analyzeduration",
-        "0",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    // The modes the card really has (with frame rates); else a guess from
-    // ffmpeg's list of formats.
-    let all_modes = card_modes(device).await;
-    // Modes that turned out not to deliver their frame rate are left out.
-    let modes: Vec<Mode> = all_modes
-        .iter()
-        .filter(|m| !skip.contains(&m.key()))
-        .cloned()
-        .collect();
-    let chosen = choose_mode(&modes, sharp);
-    // The processor's encoder gets a better (slower) setting when there are
-    // fewer pixels a second to encode.
-    let preset = match &chosen {
-        Some(m) => {
-            let rate = m.width as f64 * m.height as f64 * m.fps;
-            if rate <= 1280.0 * 720.0 * 31.0 {
-                "veryfast"
-            } else if rate <= 1920.0 * 1080.0 * 31.0 {
-                "superfast"
-            } else {
-                "ultrafast"
-            }
-        }
-        None => "superfast",
-    };
-    let described = if let Some(mode) = chosen.clone() {
-        println!("[capture] card modes: {modes:?}");
-        input.extend([
-            "-input_format".into(),
-            mode.format.clone(),
-            "-video_size".into(),
-            format!("{}x{}", mode.width, mode.height),
-            "-framerate".into(),
-            format!("{}", mode.fps),
-        ]);
-        format!(
-            "{}x{} {} at {:.0} fps",
-            mode.width, mode.height, mode.format, mode.fps
-        )
-    } else {
-        let formats = card_formats(device).await;
-        input.extend(["-framerate".into(), "60".into()]);
-        match choose_format(&formats) {
-            Some((format, (w, h))) => {
-                input.extend([
-                    "-input_format".into(),
-                    format.clone(),
-                    "-video_size".into(),
-                    format!("{w}x{h}"),
-                ]);
-                format!("{w}x{h} {format}")
-            }
-            None => "the card's default format".to_owned(),
-        }
-    };
-    input.extend(["-i".into(), device.to_owned()]);
-    let source_height = chosen.as_ref().map(|m| m.height).unwrap_or(1080);
-    let mut capture =
-        start_with_input(&input, audio, quality, media, preset, source_height).await?;
-    capture.input = described;
-    capture.offers = all_modes
-        .iter()
-        .map(|m| format!("{}x{} {} {:.0}", m.width, m.height, m.format, m.fps))
-        .collect::<Vec<_>>()
-        .join(", ");
-    capture.mode_key = chosen.as_ref().map(Mode::key);
-    capture.expected_fps = chosen.map(|m| m.fps).unwrap_or(0.0);
-    Ok(capture)
-}
-
-async fn start_with_input(
-    input: &[String],
-    audio: Option<&str>,
-    quality: Quality,
-    media: broadcast::Sender<MediaPacket>,
-    preset: &str,
-    source_height: u32,
-) -> Result<Capture> {
-    let mut gpu_error: Option<String> = None;
-    let mut driver: Option<&'static str> = None;
-    let encoders: Vec<Encoder> = if gpu().is_some() {
-        match vaapi_driver().await {
-            Ok(found) => {
-                driver = found;
-                vec![Encoder::Gpu, Encoder::GpuLowPower, Encoder::Cpu]
-            }
-            Err(why) => {
-                gpu_error = Some(why);
-                vec![Encoder::Cpu]
-            }
-        }
-    } else {
-        vec![Encoder::Cpu]
-    };
-    let mut last_error = String::new();
+    let modes = card_modes(device);
+    if modes.is_empty() {
+        bail!("{device} is not there or offers no picture (is it plugged in, and is /dev shared with the container?)");
+    }
+    let mode = choose_mode(&modes, quality.height(), fps)
+        .context("the card offers no usable mode")?;
+    let height = (quality.height() as i32).min(mode.height);
+    let width = (height * 16 / 9) & !1;
+    let rate = (mode.fps.0 as f64 / mode.fps.1.max(1) as f64).round() as u32;
+    let kbps = quality.kbps() * rate.max(30) / 60;
+    println!(
+        "[capture] {device}: offers {}; using {}",
+        modes.iter().map(Mode::describe).collect::<Vec<_>>().join(", "),
+        mode.describe()
+    );
+    let source = format!(
+        "v4l2src device={device} do-timestamp=true ! {} ! ",
+        mode.caps()
+    );
+    let mut encoders = Vec::new();
+    if has("vah264lpenc") {
+        encoders.push(Encoder::GpuLowPower);
+    }
+    if has("vah264enc") {
+        encoders.push(Encoder::Gpu);
+    }
+    encoders.push(Encoder::Cpu);
+    let mut errors = Vec::new();
     for encoder in encoders {
-        let video_socket = UdpSocket::bind("127.0.0.1:0").await?;
-        let audio_socket = UdpSocket::bind("127.0.0.1:0").await?;
-        let args = ffmpeg_args(
-            input,
-            None,
-            encoder,
-            quality,
-            video_socket.local_addr()?.port(),
-            audio_socket.local_addr()?.port(),
-            preset,
-            source_height,
-        );
-        let mut command = Command::new("ffmpeg");
-        if let (Some(name), true) = (driver, encoder != Encoder::Cpu) {
-            command.env("LIBVA_DRIVER_NAME", name);
-        }
-        let mut child = command
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("ffmpeg is missing")?;
-        // Keep the last lines ffmpeg prints, to explain a failure.
-        let (lines_tx, mut lines_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(async move {
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    println!("[capture] {line}");
-                    let _ = lines_tx.send(line);
-                }
-            });
-        }
-        // Working means video packets arrive within a few seconds.
-        let mut probe = [0u8; 2048];
-        // A picture packet, or ffmpeg giving up (then the next encoder is tried at once).
-        let first = tokio::select! {
-            got = tokio::time::timeout(Duration::from_secs(8), video_socket.peek_from(&mut probe)) => got,
-            _ = child.wait() => Ok(Err(std::io::Error::other("ffmpeg stopped"))),
-        };
-        // Let the last lines of a stopped ffmpeg arrive.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let mut said = Vec::new();
-        while let Ok(line) = lines_rx.try_recv() {
-            said.push(line);
-        }
-        match (first, child.try_wait()) {
-            (Ok(Ok(_)), Ok(None)) => {
-                let name = match encoder {
-                    Encoder::Gpu | Encoder::GpuLowPower => "graphics chip",
-                    Encoder::Cpu => "processor",
-                };
-                println!("[capture] running, encoding on the {name}");
-                let fps = Arc::new(AtomicU32::new(0));
-                let mut capture = Capture {
-                    children: vec![child],
-                    tasks: vec![pump(video_socket, media.clone(), true, fps.clone())],
-                    encoder: name,
-                    sound: false,
-                    fps,
-                    input: String::new(),
-                    gpu_error: gpu_error.clone(),
-                    sound_error: None,
-                    mode_key: None,
-                    offers: String::new(),
-                    expected_fps: 0.0,
-                };
-                // Sound runs on its own: one ffmpeg reading both the card's
-                // picture and its sound waits on the slower of the two, and
-                // the picture froze after a second.
-                if let Some(card) = audio {
-                    match start_sound(card, audio_socket, media).await {
-                        Ok((child, task)) => {
-                            capture.children.push(child);
-                            capture.tasks.push(task);
-                            capture.sound = true;
-                        }
-                        Err(error) => {
-                            println!("[capture] no sound from the card: {error:#}");
-                            capture.sound_error = Some(format!("{error:#}"));
-                        }
+        let description = source.clone() + &video_chain(Some(&mode), encoder, width, height, rate, kbps);
+        match run(&description, true, media.clone()) {
+            Ok(video) => {
+                println!("[capture] running at {width}x{height} {rate} fps, {kbps} kbit/s, on the {}", encoder.name());
+                let (sound, sound_error) = match start_sound(device, audio, media) {
+                    Ok(s) => (Some(s), None),
+                    Err(e) => {
+                        println!("[capture] no sound: {e:#}");
+                        (None, Some(format!("{e:#}")))
                     }
-                }
-                return Ok(capture);
+                };
+                return Ok(Capture {
+                    video,
+                    sound,
+                    encoder,
+                    mode: Some(mode),
+                    sound_error,
+                });
             }
-            _ => {
-                let _ = child.start_kill();
-                last_error = said
-                    .iter()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| "no picture from the capture card".to_owned());
-                println!("[capture] {encoder:?} encoder did not work: {last_error}");
-                if encoder != Encoder::Cpu {
-                    gpu_error = Some(last_error.clone());
-                }
+            Err(e) => {
+                println!("[capture] the {} could not encode: {e:#}", encoder.name());
+                errors.push(format!("{}: {e:#}", encoder.name()));
             }
         }
     }
-    bail!("The capture card did not work: {last_error}")
+    bail!("could not start the capture card ({})", errors.join("; "))
+}
+
+fn start_sound(device: &str, audio: Option<&str>, media: broadcast::Sender<MediaPacket>) -> Result<Running> {
+    let card = match audio {
+        Some(id) => id.to_owned(),
+        None => sound_of_card(device)
+            .map(|c| c.id)
+            .context("the capture card has no sound of its own; pick a sound card in Settings")?,
+    };
+    let description = format!(
+        "alsasrc device=plughw:CARD={card} buffer-time=20000 latency-time=10000 ! {}",
+        sound_chain()
+    );
+    run(&description, false, media)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn picks_4k60_and_60_over_120() {
-        let m = |w: u32, h: u32, fps: f64| Mode {
-            format: "nv12".into(),
+    fn mode(format: Option<&str>, w: i32, h: i32, fps: i32) -> Mode {
+        Mode {
+            media: if format.is_some() { "video/x-raw" } else { "image/jpeg" }.to_owned(),
+            format: format.map(str::to_owned),
             width: w,
             height: h,
-            fps,
-        };
-        let modes = vec![
-            m(1920, 1080, 120.0),
-            m(1920, 1080, 60.0),
-            m(3840, 2160, 30.0),
-        ];
-        assert_eq!(choose_mode(&modes, false), Some(m(1920, 1080, 60.0)));
-        let with_4k60 = vec![
-            m(1920, 1080, 120.0),
-            m(3840, 2160, 60.0),
-            m(3840, 2160, 30.0),
-        ];
-        assert_eq!(choose_mode(&with_4k60, false), Some(m(3840, 2160, 60.0)));
-    }
-
-    #[test]
-    fn sharp_picks_4k30() {
-        let m = |w: u32, h: u32, fps: f64| Mode {
-            format: "nv12".into(),
-            width: w,
-            height: h,
-            fps,
-        };
-        let modes = vec![
-            m(3840, 2160, 30.0),
-            m(2560, 1440, 60.0),
-            m(1920, 1080, 120.0),
-        ];
-        assert_eq!(choose_mode(&modes, true), Some(m(3840, 2160, 30.0)));
-        assert_eq!(choose_mode(&modes, false), Some(m(2560, 1440, 60.0)));
-    }
-
-    #[test]
-    fn quality_scales_a_4k_picture() {
-        assert_eq!(video_settings(Quality::Max, 2160), (40_000, None));
-        assert_eq!(
-            video_settings(Quality::High, 2160),
-            (12_000, Some((1920, 1080)))
-        );
-        assert_eq!(video_settings(Quality::High, 1080), (12_000, None));
-        assert_eq!(
-            video_settings(Quality::Low, 1080),
-            (2_500, Some((1280, 720)))
-        );
-    }
-
-    #[test]
-    fn prefers_hd_over_smooth_sd() {
-        let modes = vec![
-            Mode {
-                format: "yuyv422".into(),
-                width: 720,
-                height: 576,
-                fps: 50.0,
-            },
-            Mode {
-                format: "yuyv422".into(),
-                width: 1920,
-                height: 1080,
-                fps: 30.0,
-            },
-            Mode {
-                format: "mjpeg".into(),
-                width: 1280,
-                height: 720,
-                fps: 60.0,
-            },
-        ];
-        assert_eq!(choose_mode(&modes, false).map(|m| m.height), Some(720));
-        assert_eq!(
-            choose_mode(&modes[..2], false).map(|m| m.height),
-            Some(1080)
-        );
-    }
-
-    #[test]
-    fn chooses_a_smooth_mode() {
-        let text = "ioctl: VIDIOC_ENUM_FMT\n\tType: Video Capture\n\n\t[0]: 'MJPG' (Motion-JPEG, compressed)\n\t\tSize: Discrete 1920x1080\n\t\t\tInterval: Discrete 0.033s (30.000 fps)\n\t\tSize: Discrete 1280x720\n\t\t\tInterval: Discrete 0.017s (60.000 fps)\n\t[1]: 'YUYV' (YUYV 4:2:2)\n\t\tSize: Discrete 1920x1080\n\t\t\tInterval: Discrete 0.200s (5.000 fps)\n\t\tSize: Discrete 1280x720\n\t\t\tInterval: Discrete 0.100s (10.000 fps)\n";
-        let modes = parse_modes(text);
-        assert_eq!(modes.len(), 4);
-        assert_eq!(
-            choose_mode(&modes, false),
-            Some(Mode {
-                format: "mjpeg".into(),
-                width: 1280,
-                height: 720,
-                fps: 60.0
-            })
-        );
-        let usb3 = "\t[0]: 'MJPG' (Motion-JPEG, compressed)\n\t\tSize: Discrete 1920x1080\n\t\t\tInterval: Discrete 0.017s (60.000 fps)\n\t[1]: 'NV12' (Y/UV 4:2:0)\n\t\tSize: Discrete 1920x1080\n\t\t\tInterval: Discrete 0.017s (60.000 fps)\n\t\tSize: Discrete 3840x2160\n\t\t\tInterval: Discrete 0.033s (30.000 fps)\n";
-        assert_eq!(
-            choose_mode(&parse_modes(usb3), false),
-            Some(Mode {
-                format: "nv12".into(),
-                width: 1920,
-                height: 1080,
-                fps: 60.0
-            })
-        );
-    }
-
-    #[test]
-    fn reads_sound_cards() {
-        let cards = parse_asound_cards(
-            " 0 [PCH            ]: HDA-Intel - HDA Intel PCH\n                      HDA Intel PCH at 0xf7f10000 irq 32\n 1 [S4K            ]: USB-Audio - Cam Link 4K\n                      Elgato Cam Link 4K at usb-0000:00:14.0-2, super speed\n",
-        );
-        assert_eq!(cards.len(), 2);
-        assert_eq!(cards[1].id, "S4K");
-        assert_eq!(cards[1].name, "Cam Link 4K");
-    }
-
-    #[test]
-    fn picks_mjpeg_1080p_then_raw() {
-        let text = "[video4linux2,v4l2 @ 0x1] Compressed:       mjpeg :          Motion-JPEG : 1920x1080 1280x720\n[video4linux2,v4l2 @ 0x1] Raw       :     yuyv422 :           YUYV 4:2:2 : 1920x1080 1280x720\n";
-        let formats = parse_formats(text);
-        assert_eq!(formats.len(), 2);
-        assert_eq!(formats[0].name, "mjpeg");
-        assert_eq!(
-            choose_format(&formats),
-            Some(("mjpeg".to_owned(), (1920, 1080)))
-        );
-        let raw_only =
-            "[v4l2 @ 0x1] Raw       :        nv12 :         Y/CbCr 4:2:0 : 1920x1080 3840x2160\n";
-        assert_eq!(
-            choose_format(&parse_formats(raw_only)),
-            Some(("nv12".to_owned(), (1920, 1080)))
-        );
-        let only_small_raw = "[v4l2 @ 0x1] Compressed:       mjpeg :          Motion-JPEG : 1920x1080\n[v4l2 @ 0x1] Raw       :     yuyv422 :           YUYV 4:2:2 : 1280x720\n";
-        assert_eq!(
-            choose_format(&parse_formats(only_small_raw)),
-            Some(("mjpeg".to_owned(), (1920, 1080)))
-        );
-    }
-
-    /// A test picture through ffmpeg on the processor, as RTP into the channel.
-    #[tokio::test]
-    async fn test_picture_reaches_the_channel() {
-        if std::process::Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_err()
-        {
-            return;
+            fps: (fps, 1),
         }
-        let (media, mut rx) = broadcast::channel(256);
-        let input: Vec<String> = ["-re", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let capture = start_with_input(&input, None, Quality::Low, media, "ultrafast", 720)
-            .await
-            .unwrap();
-        // The first whole key frame carries its picture settings (SPS, NAL type 7).
-        let mut depacketizer = crate::wsmedia::Depacketizer::default();
-        let key = tokio::time::timeout(Duration::from_secs(8), async {
-            loop {
-                if let Ok(MediaPacket::Video(p)) = rx.recv().await {
-                    let h = &p.header;
-                    for frame in
-                        depacketizer.push(h.sequence_number, h.timestamp, h.marker, &p.payload)
-                    {
-                        if frame.key {
-                            return frame;
-                        }
+    }
+
+    /// The JVA14-Capture card the user has (its real list of modes).
+    fn jva14() -> Vec<Mode> {
+        let mut m = Vec::new();
+        for (w, h, rates) in [
+            (3840, 2160, vec![30]),
+            (2560, 1440, vec![60, 30]),
+            (1920, 1080, vec![120, 60, 30]),
+            (1280, 720, vec![60, 30]),
+            (640, 480, vec![60, 30]),
+        ] {
+            for r in rates {
+                m.push(mode(Some("NV12"), w, h, r));
+            }
+        }
+        for (w, h, rates) in [(2560, 1440, vec![50, 30]), (1920, 1080, vec![60, 30]), (1280, 720, vec![60, 30])] {
+            for r in rates {
+                m.push(mode(Some("YUY2"), w, h, r));
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn the_jva14_gets_1080p60_nv12_not_4k30() {
+        assert_eq!(choose_mode(&jva14(), 1080, 60), Some(mode(Some("NV12"), 1920, 1080, 60)));
+        assert_eq!(choose_mode(&jva14(), 720, 60), Some(mode(Some("NV12"), 1280, 720, 60)));
+        assert_eq!(choose_mode(&jva14(), 1080, 30), Some(mode(Some("NV12"), 1920, 1080, 30)));
+    }
+
+    #[test]
+    fn a_card_without_60_at_1080p_takes_a_bigger_60_mode_over_1080p30() {
+        let modes = vec![mode(Some("NV12"), 1920, 1080, 30), mode(Some("NV12"), 2560, 1440, 60), mode(None, 1920, 1080, 60)];
+        assert_eq!(choose_mode(&modes, 1080, 60), Some(mode(None, 1920, 1080, 60)));
+        let modes = vec![mode(Some("NV12"), 1920, 1080, 30), mode(Some("NV12"), 2560, 1440, 60)];
+        assert_eq!(choose_mode(&modes, 1080, 60), Some(mode(Some("NV12"), 2560, 1440, 60)));
+    }
+
+    #[test]
+    fn alsa_cards_are_read() {
+        let cards = parse_asound_cards(" 0 [Generic        ]: HDA-Intel - HD-Audio Generic\n                      HD-Audio Generic at 0xfcd00000 irq 89\n 1 [Capture        ]: USB-Audio - JVA14-Capture\n");
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[1], SoundCard { id: "Capture".into(), name: "JVA14-Capture".into() });
+    }
+
+    /// A live test picture through the real chain: packets arrive, and a
+    /// key frame comes on request (not only every 2 seconds).
+    #[test]
+    fn a_test_picture_streams_and_answers_key_frame_requests() {
+        init().unwrap();
+        let (tx, mut rx) = broadcast::channel(8192);
+        let description = format!(
+            "videotestsrc is-live=true pattern=ball ! video/x-raw,width=1280,height=720,framerate=60/1 ! {}",
+            video_chain(None, Encoder::Cpu, 1280, 720, 60, 8000)
+        );
+        let running = run(&description, true, tx).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        // Empty what came so far, then ask for a key frame.
+        while rx.try_recv().is_ok() {}
+        running.keyframe();
+        let asked = Instant::now();
+        let mut idr_after = None;
+        while asked.elapsed() < Duration::from_millis(600) {
+            match rx.try_recv() {
+                Ok(MediaPacket::Video(p)) => {
+                    let p = &p.payload;
+                    let nal = p[0] & 0x1f;
+                    let is_idr = nal == 5 || nal == 7 || (nal == 24 && p.len() > 3 && p[3] & 0x1f == 7) || (nal == 28 && p.len() > 1 && p[1] & 0x1f == 5);
+                    if is_idr {
+                        idr_after = Some(asked.elapsed());
+                        break;
                     }
                 }
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
             }
-        })
-        .await
-        .unwrap();
-        assert!(key
-            .data
-            .windows(5)
-            .any(|w| w[..4] == [0, 0, 0, 1] && w[4] & 0x1f == 7));
-        drop(capture);
+        }
+        let after = idr_after.expect("no key frame within 600 ms of asking");
+        assert!(after < Duration::from_millis(200), "key frame took {after:?}");
+        assert!(running.frames.load(Ordering::Relaxed) > 20);
     }
 }

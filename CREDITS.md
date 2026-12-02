@@ -34,10 +34,11 @@ SOFTWARE.
 
 WebRTC is provided by [webrtc-rs](https://github.com/webrtc-rs/webrtc) (MIT / Apache-2.0).
 
-Controllers in the Windows and Linux app are read with [SDL3](https://www.libsdl.org) (zlib licence) through the
-[sdl3 crate](https://github.com/vhspace/sdl3-rs) (MIT). The controller code in `crates/zeroplay-pads` comes from
-[ZeroPad](https://github.com/MightyX3N/ZeroPad) (MIT); its Steam Controller touchpad haptics follow
-SteamlessController (MIT).
+Controllers in the ZeroPlay app are read with the [gamepads](https://pub.dev/packages/gamepads) Flutter package
+by Blue Fire (MIT). The controller setups follow [ZeroPad](https://github.com/MightyX3N/ZeroPad) (MIT).
 
-Moving around the page with a controller uses [js-spatial-navigation](https://github.com/luke-chang/js-spatial-navigation)
-by Luke Chang (MPL 2.0), unchanged, in `crates/zeroplay-server/web/vendor`.
+"Sharpen picture" is a port of AMD FidelityFX Super Resolution 1
+([FidelityFX-FSR](https://github.com/GPUOpen-Effects/FidelityFX-FSR), MIT, Copyright (c) 2021 Advanced Micro
+Devices, Inc.); the full notice is in `client/shaders/NOTICE.txt`.
+
+The Inter font is under the SIL Open Font License 1.1 (`client/assets/fonts/Inter-OFL.txt`).

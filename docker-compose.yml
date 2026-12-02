@@ -8,10 +8,10 @@ services:
     container_name: zeroplay
     restart: unless-stopped
     # Host networking lets players on the home network reach the video ports
-    # directly, and lets the playit agent reach the server.
+    # directly, and lets apps find the server by themselves (UDP 7377).
     network_mode: host
     volumes:
-      # Microsoft sign-in, password and playit link are kept here.
+      # Profiles, the Microsoft sign-in and settings are kept here.
       # Change the left side to a folder on your NAS.
       - ./zeroplay-data:/data
       # Capture cards, their sound, and the graphics chip for encoding. Works

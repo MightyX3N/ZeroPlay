@@ -1,6 +1,6 @@
 [package]
 name = "zeroplay-server"
-description = "ZeroPlay server: holds the console stream and passes it on to every player in a browser."
+description = "ZeroPlay server: the Xbox (or capture card) stream, controllers and profiles for the ZeroPlay app."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ zeroplay-xbox = { path = "../zeroplay-xbox" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs"] }
 argon2 = "0.5"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +20,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 uuid = { version = "1", features = ["v4"] }
 webrtc = "0.21"
 rtc = "0.21"
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
 
 [dev-dependencies]
 bytes = "1"

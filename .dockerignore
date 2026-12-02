@@ -1,3 +1,8 @@
 target
 zeroplay-data
 .git
+client/.dart_tool
+client/build/app
+client/build/linux
+client/build/windows
+client/android/.gradle

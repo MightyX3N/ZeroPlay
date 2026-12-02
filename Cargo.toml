@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/zeroplay-xbox", "crates/zeroplay-pads", "crates/zeroplay-spike", "crates/zeroplay-server", "crates/zeroplay-app"]
+members = ["crates/zeroplay-xbox", "crates/zeroplay-spike", "crates/zeroplay-server"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/MightyX3N/ZeroPlay"

@@ -97,6 +97,25 @@ pub async fn wake(http: &reqwest::Client, token: &XboxToken, console_id: &str) -
     Ok(())
 }
 
+/// Asks a console that is on to turn off (the same Power command the Xbox app sends).
+pub async fn turn_off(http: &reqwest::Client, token: &XboxToken, console_id: &str) -> Result<()> {
+    let body = json!({
+        "destination": "Xbox",
+        "type": "Power",
+        "command": "TurnOff",
+        "sessionId": uuid::Uuid::new_v4().to_string(),
+        "sourceId": "com.microsoft.smartglass",
+        "parameters": [],
+        "linkedXboxId": console_id,
+    });
+    let response = request(http, reqwest::Method::POST, "/commands", token)
+        .json(&body)
+        .send()
+        .await?;
+    check(response, "turning the console off").await?;
+    Ok(())
+}
+
 /// Presses a button on a console through Xbox Live, without a stream.
 /// `key` is one of Guide, Menu, View, A, B, X, Y, Up, Down, Left, Right, Nexus.
 pub async fn press_button(
@@ -308,6 +327,8 @@ pub struct StoreArt {
     pub hero: Option<String>,
     /// Square cover (box art), for cards that are wider than a poster.
     pub square: Option<String>,
+    /// Wide 16:9 art with the game's name on it, for cards.
+    pub titled: Option<String>,
 }
 
 /// Pictures from the Microsoft Store, by Store id: wide hero art for every
@@ -367,6 +388,9 @@ fn parse_store_art(body: &serde_json::Value) -> Vec<(String, StoreArt)> {
             .or_else(|| of_purpose("BoxArt"))
             .or_else(|| of_purpose("Tile"))
             .map(https);
+        let titled = of_purpose("TitledHeroArt")
+            .or_else(|| of_purpose("BrandedKeyArt"))
+            .map(https);
         let hero = of_purpose("SuperHeroArt")
             .or_else(|| of_purpose("Hero"))
             .or_else(|| of_purpose("TitledHeroArt"))
@@ -376,13 +400,14 @@ fn parse_store_art(body: &serde_json::Value) -> Vec<(String, StoreArt)> {
             .or_else(|| of_purpose("FeaturePromotionalSquareArt"))
             .or_else(|| of_purpose("Tile"))
             .map(https);
-        if poster.is_some() || hero.is_some() || square.is_some() {
+        if poster.is_some() || hero.is_some() || square.is_some() || titled.is_some() {
             out.push((
                 id.to_owned(),
                 StoreArt {
                     poster,
                     hero,
                     square,
+                    titled,
                 },
             ));
         }
@@ -477,6 +502,7 @@ mod tests {
                     poster: Some("https://store-images.s-microsoft.com/box".to_owned()),
                     hero: Some("https://store-images.s-microsoft.com/hero".to_owned()),
                     square: Some("https://store-images.s-microsoft.com/box".to_owned()),
+                    titled: None,
                 }
             )]
         );

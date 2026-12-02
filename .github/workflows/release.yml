@@ -1,8 +1,12 @@
 name: App release
 
-# Builds the ZeroPlay app for Windows and Linux and checks that each one starts.
-# Started by hand with "publish" ticked, or by a version tag (v0.1.0), it also
-# publishes both on a GitHub release named after the version in Cargo.toml.
+# Builds the ZeroPlay app (client/, Flutter) for Android, Windows and Linux, checks it, and
+# publishes all of them on a GitHub release named after the version in Cargo.toml. Started by a
+# version tag (v0.4.0), or by hand with "publish" ticked.
+#
+# The Android app is signed with the repository secret ZEROPLAY_KEYSTORE_B64 (the keystore file,
+# base64; password "android", key "zeroplay"), the same key for every release so each one installs
+# over the last.
 
 on:
   push:
@@ -17,93 +21,120 @@ on:
 permissions:
   contents: write
 
+env:
+  FLUTTER: 3.50.1
+
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: windows-x64
-          - os: ubuntu-22.04
-            name: linux-x64
-    runs-on: ${{ matrix.os }}
+  check:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: What SDL needs to be built (Linux)
-        if: runner.os == 'Linux'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER }}
+      - name: Same version everywhere
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libudev-dev libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-            libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdrm-dev libgbm-dev libegl-dev \
-            libdbus-1-dev cmake ninja-build
-      - run: cargo build --release --locked -p zeroplay-app
-
-      - name: Check that it starts (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          grep -q "^version: $v+" client/pubspec.yaml || { echo "client/pubspec.yaml is not $v" >&2; exit 1; }
+          grep -q "appVersion = '$v'" client/lib/version.dart || { echo "client/lib/version.dart is not $v" >&2; exit 1; }
+      - working-directory: client
         run: |
-          $env:ZEROPLAY_DATA = Join-Path $env:RUNNER_TEMP "zeroplay-data"
-          $env:ZEROPLAY_NO_UPDATE = "1"
-          $app = Start-Process -FilePath "target\release\zeroplay.exe" -PassThru
-          $answer = $null
-          foreach ($try in 1..30) {
-            Start-Sleep -Seconds 1
-            try { $answer = Invoke-RestMethod -Uri "http://127.0.0.1:47378/api/access" -TimeoutSec 2; break } catch {}
-          }
-          if (-not $answer) { throw "The server inside the app did not answer." }
-          "The server inside the app answered: $($answer | ConvertTo-Json -Compress)"
-          Start-Sleep -Seconds 5
-          if ($app.HasExited) { throw "The app closed by itself (exit code $($app.ExitCode)): its window did not open." }
-          "The app is still running with its window open."
-          Stop-Process -Id $app.Id -Force
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
 
-      - name: Check that it starts (Linux)
-        if: runner.os == 'Linux'
+  android:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER }}
+      - name: Signing key
+        env:
+          KEY: ${{ secrets.ZEROPLAY_KEYSTORE_B64 }}
         run: |
-          export ZEROPLAY_DATA="$RUNNER_TEMP/zeroplay-data"
-          export ZEROPLAY_NO_UPDATE=1
-          export ZEROPLAY_BROWSER_ARGS="--headless=new --no-sandbox"
-          target/release/zeroplay &
-          for try in $(seq 1 30); do
-            sleep 1
-            if curl -fsS http://127.0.0.1:47378/api/access; then echo; echo "The server inside the app answered."; ok=1; break; fi
-          done
-          kill %1 || true
-          [ "${ok:-}" = 1 ]
+          [ -n "$KEY" ] || { echo "Add the repository secret ZEROPLAY_KEYSTORE_B64 first." >&2; exit 1; }
+          echo "$KEY" | base64 -d > client/android/zeroplay.keystore
+      - name: Build
+        working-directory: client
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../ZeroPlay-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZeroPlay-android
+          path: ZeroPlay-android.apk
+          if-no-files-found: error
 
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER }}
+      - name: Build
+        working-directory: client
+        run: |
+          flutter pub get
+          flutter build windows --release
+      - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path package\ZeroPlay | Out-Null
-          Copy-Item target\release\zeroplay.exe package\ZeroPlay\ZeroPlay.exe
-          Copy-Item docs\app.txt package\ZeroPlay\README.txt
+          Copy-Item -Recurse client\build\windows\x64\runner\Release\* package\ZeroPlay\
           Copy-Item LICENSE, CREDITS.md package\ZeroPlay\
-          Compress-Archive -Path package\ZeroPlay -DestinationPath "ZeroPlay-${{ matrix.name }}.zip"
-
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p package/ZeroPlay
-          cp target/release/zeroplay package/ZeroPlay/zeroplay
-          cp docs/app.txt package/ZeroPlay/README.txt
-          cp LICENSE CREDITS.md package/ZeroPlay/
-          tar -C package -czf "ZeroPlay-${{ matrix.name }}.tar.gz" ZeroPlay
-
+          Compress-Archive -Path package\ZeroPlay -DestinationPath ZeroPlay-windows.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: ZeroPlay-${{ matrix.name }}
-          path: |
-            ZeroPlay-${{ matrix.name }}.zip
-            ZeroPlay-${{ matrix.name }}.tar.gz
+          name: ZeroPlay-windows
+          path: ZeroPlay-windows.zip
+          if-no-files-found: error
+
+  linux:
+    needs: check
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER }}
+      - name: What Flutter needs on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libpulse-dev
+      - name: Build
+        working-directory: client
+        run: |
+          flutter pub get
+          flutter build linux --release
+      - name: Package
+        run: |
+          mkdir -p package/ZeroPlay
+          cp -r client/build/linux/x64/release/bundle/* package/ZeroPlay/
+          cp LICENSE CREDITS.md package/ZeroPlay/
+          tar -C package -czf ZeroPlay-linux.tar.gz ZeroPlay
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZeroPlay-linux
+          path: ZeroPlay-linux.tar.gz
           if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
-    needs: build
+    needs: [android, windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

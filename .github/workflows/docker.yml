@@ -39,6 +39,15 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+      - name: The app for browsers
+        working-directory: client
+        run: |
+          flutter pub get
+          flutter build web --release --no-web-resources-cdn
       - name: Name for this platform
         run: echo "PLATFORM_PAIR=$(echo '${{ matrix.platform }}' | tr / -)" >> "$GITHUB_ENV"
       - id: meta

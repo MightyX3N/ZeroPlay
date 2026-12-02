@@ -21,8 +21,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libudev-dev libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdrm-dev libgbm-dev libegl-dev \
-            libdbus-1-dev cmake ninja-build
-      - run: cargo test --locked
+            libdbus-1-dev cmake ninja-build \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
+      # The server needs GStreamer, so it is tested on Linux (where it runs, in Docker).
+      - name: Tests (everything)
+        if: runner.os == 'Linux'
+        run: cargo test --locked
+      - name: Tests (without the server)
+        if: runner.os != 'Linux'
+        run: cargo test --locked -p zeroplay-xbox -p zeroplay-spike
       - run: cargo build --release --locked -p zeroplay-spike
       - uses: actions/upload-artifact@v4
         with:

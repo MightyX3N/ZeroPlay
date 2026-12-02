@@ -1,19 +1,26 @@
-Two new designs, the app updates itself, and it reads controllers itself, so the Steam Controller works without Steam.
+ZeroPlay starts over: one server in Docker and one simple app, in the style of the PlayStation Portal, the same on every screen: Android TV, phones and handhelds, Windows, Linux, and in the browser.
 
 **Download**
-- **Windows:** `ZeroPlay-windows-x64.zip`. Unpack it and open `ZeroPlay.exe`. Windows may warn that the program is not signed: choose *More info*, then *Run anyway*.
-- **Linux:** `ZeroPlay-linux-x64.tar.gz`. Unpack it and run `./zeroplay`. It opens in an app window of Chrome, Chromium, Edge or Brave.
+- **Server:** the Docker image `ghcr.io/mightyx3n/zeroplay` (see `docker-compose.yml`). It also serves the browser version on its own address, for example `http://192.168.1.20:8080`.
+- **Android TV, phones and handhelds:** `ZeroPlay-android.apk`.
+- **Windows:** `ZeroPlay-windows.zip`. Unpack it and open `zeroplay.exe`.
+- **Linux:** `ZeroPlay-linux.tar.gz`. Unpack it and run `./zeroplay`.
 
-This is the last version to download by hand: from here the app fetches newer versions itself.
+The 0.3 apps can't update themselves to this version; download it once by hand. The server's settings are new too: create your first profile and sign in to Microsoft again.
 
 **New**
-- **Big screen design**, for a controller or a TV remote. Home, Library, Players, Controls and Settings along the top; LB and RB switch between them. Every page is one row, one list or one grid.
-- **Desktop design**, for mouse, keyboard and touch, laid out like a game library: the games down the side, a page for each game. It fits a phone too.
-- ZeroPlay picks the design by what you use: a controller button gives the big screen, the mouse or a touch gives desktop. *Settings > Look and themes > Design* locks it to one.
-- A short setup the first time: what to play, the look, who can connect.
-- **The app updates itself.** It checks GitHub when it starts, downloads a newer version in the background and checks it against GitHub's checksum. The new version is used the next time the app opens; *Settings > About* has a Restart button. `ZEROPLAY_NO_UPDATE=1` switches it off.
-- **The app reads controllers itself** (with SDL3, the same code as ZeroPad). PlayStation, Switch, Xbox and Steam controllers work, the Steam Controller (2015 and 2026) also without Steam running, with its right touchpad as the right stick. On Linux a Steam Controller needs the system's `steam-devices` rules.
+- **A new, simpler app.** Tabs for Console, Games, Apps (Android) and Search; LB / RB switch tabs. Everything works with a remote's arrows and OK, a controller, touch, or mouse and keyboard.
+- **Profiles** with a colour and an optional PIN. Profiles that may not open Xbox Home open straight on Games.
+- **Games** shows Recently played and all your games. On Android, games installed on the device have their own sub-tab, and other apps are under Apps.
+- **Home screen mode (Android):** ZeroPlay can be set as the device's home screen. Optional.
+- **Battery and connection** (Wi-Fi or Ethernet) are shown at the top on devices that have them.
+- **Android plays the video itself** with the device's hardware decoder, tuned for low delay, instead of through a web view. This is the fix for laggy, low-quality video on Android TV boxes such as the Shield.
+- **Sharpen picture** (AMD FidelityFX Super Resolution 1) on Android, Windows, Linux and in the browser: Settings → Stream, or the quick panel while playing.
+- **Controller setups per controller:** any button to any Xbox button, **combos** (one button sends several Xbox buttons, for DualSense Edge back and Fn buttons, Elite paddles and Steam Controller grips), hold or tap, stick dead zone, invert and swap, touchpad and gyro on controllers that have them (Android 12+). Saved on the server with your profile.
+- **Quick panel while playing:** Back to game, stream quality, controllers, Xbox Home, the Xbox guide and Disconnect. Opening it pauses the game with the guide.
+- **Capture card:** read straight with GStreamer at the card's best 1080p mode, encoded on the graphics chip when there is one. Much less delay than before.
+- **The Docker image is new and smaller:** just the server, with no playit.gg agent and no old web page.
 
 **Not in this version**
-- Controllers read by the app are only in the Windows and Linux app. The Docker server opened in a browser reads them the browser's way, as before.
-- A game's activity and play time, mouse modes and layouts, and changing keyboard keys are shown as "Not available yet".
+- PlayStation and other services.
+- Mouse and keyboard into games.

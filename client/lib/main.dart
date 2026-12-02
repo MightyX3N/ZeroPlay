@@ -1,0 +1,112 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'connect.dart';
+import 'device.dart';
+import 'look.dart';
+import 'pads.dart';
+import 'screens/first.dart';
+import 'screens/shell.dart';
+import 'server.dart';
+import 'update.dart';
+import 'video.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Like a handheld console: always landscape on phones and handhelds.
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  await Server.start();
+  await Video.i.load();
+  Device.i.start();
+  Pads.i.start();
+  if (!isWeb) Updates.i.check();
+  final s = Server.i;
+  if (Device.android) {
+    try {
+      final given = await const MethodChannel('zeroplay/android').invokeMethod<String>('launchServer');
+      if (given != null && given.isNotEmpty) await s.choose(await Server.probe(given));
+    } catch (_) {}
+  }
+  if (s.token != null) s.connect();
+  s.loadHello().catchError((_) {});
+  runApp(const ZeroPlay());
+}
+
+class ZeroPlay extends StatelessWidget {
+  const ZeroPlay({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Server.i,
+      builder: (context, _) {
+        final color = Look.parse(Server.i.me?.color ?? Server.i.pickedColor);
+        return Accent(
+          color: color,
+          child: MaterialApp(
+            title: 'ZeroPlay',
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(
+              brightness: Brightness.dark,
+              scaffoldBackgroundColor: Look.ground,
+              fontFamily: 'Inter',
+              colorScheme: ColorScheme.dark(primary: color, surface: Look.ground),
+              focusColor: Colors.transparent,
+            ),
+            // B on a controller and Escape on a keyboard go back, like Back on a remote.
+            shortcuts: {
+              ...WidgetsApp.defaultShortcuts,
+              const SingleActivator(LogicalKeyboardKey.gameButtonA, includeRepeats: false): const ActivateIntent(),
+              const SingleActivator(LogicalKeyboardKey.gameButtonB, includeRepeats: false): const _BackIntent(),
+              const SingleActivator(LogicalKeyboardKey.escape, includeRepeats: false): const _BackIntent(),
+            },
+            actions: {
+              ...WidgetsApp.defaultActions,
+              _BackIntent: _BackAction(),
+            },
+            navigatorKey: navigator,
+            home: const Root(),
+          ),
+        );
+      },
+    );
+  }
+}
+
+final navigator = GlobalKey<NavigatorState>();
+
+class _BackIntent extends Intent {
+  const _BackIntent();
+}
+
+class _BackAction extends Action<_BackIntent> {
+  @override
+  Object? invoke(_BackIntent intent) {
+    navigator.currentState?.maybePop();
+    return null;
+  }
+}
+
+/// Which screen: find a server, set it up, pick a profile, sign in to Xbox, or the app.
+class Root extends StatelessWidget {
+  const Root({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Server.i,
+      builder: (context, _) {
+        final s = Server.i;
+        if (s.current == null) return const FindScreen();
+        if (s.token == null) {
+          if (s.hello == null) return const WaitScreen();
+          if (s.needsSetup) return const SetupScreen();
+          return const ProfilesScreen();
+        }
+        if (s.me == null) return const WaitScreen();
+        if (!s.xboxSignedIn) return const XboxSignInScreen();
+        return const Shell();
+      },
+    );
+  }
+}
