@@ -362,7 +362,7 @@ pub fn video_chain(mode: Option<&Mode>, encoder: Encoder, width: i32, height: i3
         ),
         Encoder::Cpu => format!(
             "videoconvert ! videoscale ! video/x-raw,format=I420,width={width},height={height} ! \
-             x264enc tune=zerolatency speed-preset={} bitrate={kbps} vbv-buf-capacity={} key-int-max={gop} bframes=0 sliced-threads=true ! \
+             x264enc tune=zerolatency speed-preset={} bitrate={kbps} vbv-buf-capacity={} key-int-max={gop} bframes=0 ref=1 sliced-threads=true ! \
              video/x-h264,profile=main",
             if (width as u64) * (height as u64) * (fps as u64) > 1280 * 720 * 60 { "ultrafast" } else { "superfast" },
             (1000 / fps.max(1)).max(1),
@@ -408,6 +408,17 @@ impl Drop for Running {
 
 /// Starts a pipeline and waits until its first packet (or its error).
 pub fn run(description: &str, video: bool, media: broadcast::Sender<MediaPacket>) -> Result<Running> {
+    run_with(description, video, media, |_| {})
+}
+
+/// [run], with `started` called once the pipeline plays and before waiting for its first packet
+/// (for pipelines whose input has to be fed, like the Android transcoder's).
+pub fn run_with(
+    description: &str,
+    video: bool,
+    media: broadcast::Sender<MediaPacket>,
+    started: impl FnOnce(&gst::Pipeline),
+) -> Result<Running> {
     let pipeline = gst::parse::launch(description)
         .map_err(|e| anyhow!("{e}"))?
         .downcast::<gst::Pipeline>()
@@ -457,6 +468,7 @@ pub fn run(description: &str, video: bool, media: broadcast::Sender<MediaPacket>
     pipeline
         .set_state(gst::State::Playing)
         .map_err(|_| anyhow!("the pipeline would not start"))?;
+    started(&pipeline);
     let bus = pipeline.bus().context("no bus")?;
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {

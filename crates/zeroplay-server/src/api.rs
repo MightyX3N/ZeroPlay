@@ -141,7 +141,10 @@ async fn media_upgrade(State(app): State<Arc<App>>, Query(q): Query<TokenQuery>,
 async fn media(app: Arc<App>, socket: WebSocket) {
     let (mut tx, mut rx) = socket.split();
     let (out, mut queue) = mpsc::channel::<Vec<u8>>(6);
-    let task = crate::frames::spawn(app.hub.clone(), app.hub.media.subscribe(), out);
+    // Android's own stream (re-encoded for low delay, see android.rs). Kept for as long as
+    // this player is connected.
+    let feed = app.android_feed().await;
+    let task = crate::frames::spawn(feed.keyframe.clone(), feed.media.resubscribe(), out);
     loop {
         tokio::select! {
             m = queue.recv() => match m {

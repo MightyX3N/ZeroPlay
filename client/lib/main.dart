@@ -10,6 +10,7 @@ import 'screens/first.dart';
 import 'screens/shell.dart';
 import 'server.dart';
 import 'update.dart';
+import 'version.dart';
 import 'video.dart';
 
 Future<void> main() async {
@@ -87,6 +88,12 @@ class Root extends StatelessWidget {
       builder: (context, _) {
         final s = Server.i;
         if (s.current == null) return const FindScreen();
+        // The app and the server must be the same version: a mismatch can break streaming in
+        // ways that don't show. (The browser version comes from the server, so it always matches.)
+        final serverVersion = '${s.hello?['version'] ?? ''}';
+        if (!isWeb && serverVersion.isNotEmpty && serverVersion != appVersion) {
+          return VersionScreen(server: serverVersion);
+        }
         if (s.token == null) {
           if (s.hello == null) return const WaitScreen();
           if (s.needsSetup) return const SetupScreen();

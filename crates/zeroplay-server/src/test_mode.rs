@@ -58,11 +58,17 @@ pub fn games() -> Vec<Game> {
         .collect()
 }
 
-/// The pretend console's picture and sound.
+/// The pretend console's picture. It is encoded the way a console's stream is, not the way
+/// ZeroPlay encodes: 1080p with several reference frames and a larger frame buffer, so what
+/// players get from it is what they'd get from a real console (Android needs it re-encoded).
 pub fn picture(kbps: u32) -> String {
     format!(
-        "videotestsrc is-live=true pattern=ball motion=sweep background-color=0xff102030 ! video/x-raw,width=1280,height=720,framerate=60/1 ! {}",
-        crate::capture::video_chain(None, crate::capture::Encoder::Cpu, 1280, 720, 60, kbps)
+        "videotestsrc is-live=true pattern=ball motion=sweep background-color=0xff102030 ! \
+         video/x-raw,width=1920,height=1080,framerate=60/1 ! videoconvert ! video/x-raw,format=I420 ! \
+         x264enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} key-int-max=120 bframes=0 ref=4 ! \
+         video/x-h264,profile=high ! h264parse config-interval=-1 ! \
+         rtph264pay pt=96 mtu=1200 config-interval=-1 aggregate-mode=zero-latency ! \
+         appsink name=out sync=false max-buffers=256 drop=true"
     )
 }
 

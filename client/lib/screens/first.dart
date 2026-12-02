@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import '../connect.dart';
 import '../look.dart';
 import '../server.dart';
+import '../update.dart';
+import '../version.dart';
 import '../widgets.dart';
 
 /// A full screen with the mockups' frame: title top left, status top right, buttons bottom right.
@@ -877,6 +879,51 @@ class _SignInCodeState extends State<_SignInCode> {
           ],
         ),
       ],
+    );
+  }
+}
+
+
+/// The app and the server are different versions: what to update, and the button that does it.
+class VersionScreen extends StatelessWidget {
+  const VersionScreen({super.key, required this.server});
+  final String server;
+
+  static final _releases = Uri.parse('https://github.com/MightyX3N/ZeroPlay/releases/latest');
+
+  @override
+  Widget build(BuildContext context) {
+    final ui = Ui.of(context);
+    final appOlder = Updates.isNewer(server, appVersion);
+    return ListenableBuilder(
+      listenable: Updates.i,
+      builder: (context, _) {
+        final u = Updates.i;
+        return Frame(
+          title: 'Update needed',
+          subtitle: 'This app is ZeroPlay $appVersion and the server is ZeroPlay $server.',
+          buttons: [
+            Pill('Other server', autofocus: !appOlder, onTap: () => Server.i.forget(Server.i.current!)),
+            if (appOlder && u.canInstall)
+              Pill('Update ZeroPlay', primary: true, autofocus: true, onTap: u.install)
+            else if (appOlder)
+              Pill('Get ZeroPlay $server', primary: true, autofocus: true, onTap: () => launchUrl(_releases, mode: LaunchMode.externalApplication)),
+          ],
+          child: Center(
+            child: SizedBox(
+              width: ui(820),
+              child: Text(
+                u.message ??
+                    (appOlder
+                        ? 'Update this app to $server to play. Android, Windows and Linux update from GitHub.'
+                        : 'Update the server to $appVersion to play: pull the image ghcr.io/mightyx3n/zeroplay:latest and restart the container.'),
+                textAlign: TextAlign.center,
+                style: ui.t(22, c: Look.soft, h: 1.5),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

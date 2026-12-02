@@ -5,6 +5,9 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
+import android.util.Log
+import android.media.MediaCodecList
+import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
@@ -166,15 +169,18 @@ class Player(private val channel: MethodChannel) {
         val out = surface ?: return false
         val (sps, pps) = parameterSets(frame, 6)
         if (sps == null || pps == null) return false
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080).apply {
+        val (name, lowLatency) = pickDecoder()
+        fun format(vendorKeys: Boolean) = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080).apply {
             setByteBuffer("csd-0", ByteBuffer.wrap(sps))
             setByteBuffer("csd-1", ByteBuffer.wrap(pps))
-            if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (Build.VERSION.SDK_INT >= 30 && lowLatency) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             // Real time, and as fast as it can: frames are decoded the moment they arrive.
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+            if (vendorKeys) vendorLowLatency(this, name)
         }
-        val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val c = MediaCodec.createByCodecName(name)
+        Log.i("ZeroPlay", "decoder $name, low-latency mode ${if (lowLatency) "supported" else "not offered"}")
         val target = if (sharpen) {
             try {
                 val s = Sharpen(out, viewSize.first, viewSize.second)
@@ -184,7 +190,7 @@ class Player(private val channel: MethodChannel) {
                 out
             }
         } else out
-        c.setCallback(object : MediaCodec.Callback() {
+        val callback = object : MediaCodec.Callback() {
             override fun onInputBufferAvailable(codec: MediaCodec, index: Int) { free.add(index); feed() }
             override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                 // Shown now: there is no waiting for a "right time".
@@ -200,11 +206,65 @@ class Player(private val channel: MethodChannel) {
                 val h = if (format.containsKey("crop-bottom")) format.getInteger("crop-bottom") + 1 else format.getInteger(MediaFormat.KEY_HEIGHT)
                 sharpener?.inputSize(w, h)
             }
-        }, decode)
-        c.configure(format, target, null, 0)
+        }
+        c.setCallback(callback, decode)
+        try {
+            c.configure(format(true), target, null, 0)
+        } catch (e: Exception) {
+            // A decoder that refuses the vendor options is set up without them.
+            Log.w("ZeroPlay", "decoder refused the vendor low-latency options: $e")
+            c.reset()
+            c.setCallback(callback, decode)
+            c.configure(format(false), target, null, 0)
+        }
         c.start()
         codec = c
         return true
+    }
+
+    /**
+     * The H.264 decoder to use, as Moonlight picks one: a hardware decoder that offers Android's
+     * low-latency mode if there is one (on some devices the first decoder doesn't, and a later
+     * one does), else the first hardware decoder, else whatever there is.
+     */
+    private fun pickDecoder(): Pair<String, Boolean> {
+        val avc = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+            !info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }
+        }
+        fun hardware(i: MediaCodecInfo) = if (Build.VERSION.SDK_INT >= 29) i.isHardwareAccelerated
+            else !i.name.lowercase().let { it.startsWith("omx.google.") || it.startsWith("c2.android.") }
+        fun lowLatency(i: MediaCodecInfo) = Build.VERSION.SDK_INT >= 30 && try {
+            i.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+        } catch (_: Exception) { false }
+        val pick = avc.firstOrNull { hardware(it) && lowLatency(it) }
+            ?: avc.firstOrNull { hardware(it) }
+            ?: avc.firstOrNull()
+        val name = pick?.name ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).let { val n = it.name; it.release(); n }
+        return Pair(name, pick != null && lowLatency(pick))
+    }
+
+    /**
+     * The chip makers' own low-latency switches, which many decoders need because they don't
+     * offer Android's (the keys Moonlight sets, by the decoder's maker). A decoder ignores keys
+     * that aren't its own.
+     */
+    private fun vendorLowLatency(f: MediaFormat, decoder: String) {
+        val n = decoder.lowercase()
+        when {
+            n.startsWith("omx.qcom") || n.startsWith("c2.qti") ->
+                f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+            n.startsWith("omx.hisi") || n.startsWith("c2.hisi") -> {
+                f.setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
+                f.setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-rdy", -1)
+            }
+            n.startsWith("omx.exynos") || n.startsWith("c2.exynos") ->
+                f.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
+            n.startsWith("omx.amlogic") || n.startsWith("c2.amlogic") -> {
+                f.setInteger("vendor.low-latency.enable", 1)
+                f.setInteger("vdec-lowlatency", 1)
+            }
+            else -> f.setInteger("vendor.low-latency.enable", 1)
+        }
     }
 
     private val free = ArrayDeque<Int>()

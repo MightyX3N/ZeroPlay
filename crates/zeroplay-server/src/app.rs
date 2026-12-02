@@ -64,6 +64,23 @@ pub struct App {
     /// Frames a second of the picture players get, measured.
     fps: Mutex<(u64, Instant, u32)>,
     video_frames: AtomicU64,
+    /// The Android players' re-encoded stream (android.rs) and how many players use it.
+    android: tokio::sync::Mutex<(Option<Arc<crate::android::Transcoder>>, usize)>,
+}
+
+/// What one Android player reads: its packets, and how to ask for a key frame.
+pub struct AndroidFeed {
+    pub media: broadcast::Receiver<MediaPacket>,
+    pub keyframe: Arc<dyn Fn() + Send + Sync>,
+    app: Option<Arc<App>>,
+}
+
+impl Drop for AndroidFeed {
+    fn drop(&mut self) {
+        if let Some(app) = self.app.take() {
+            tokio::spawn(async move { app.android_left().await });
+        }
+    }
 }
 
 fn console_kind(t: &str) -> &'static str {
@@ -133,6 +150,7 @@ impl App {
             pads: Mutex::new([None; 4]),
             fps: Mutex::new((0, Instant::now(), 0)),
             video_frames: AtomicU64::new(0),
+            android: tokio::sync::Mutex::new((None, 0)),
         });
         let _ = slot.set(Arc::downgrade(&app));
         Ok(app)
@@ -629,6 +647,65 @@ impl App {
             s.remove_gamepad(free).await?;
         }
         Ok(())
+    }
+
+    /// The stream for an Android player. The console's picture is re-encoded for Android
+    /// (android.rs), shared by all Android players; a capture card's picture is already
+    /// ZeroPlay's own encoding and goes as it is. If re-encoding can't start, the player gets
+    /// the console's stream as before.
+    pub async fn android_feed(self: &Arc<Self>) -> AndroidFeed {
+        let hub = self.hub.clone();
+        let direct = |hub: Arc<Hub>| AndroidFeed {
+            media: hub.media.subscribe(),
+            keyframe: Arc::new(move || hub.request_keyframe()),
+            app: None,
+        };
+        // A real capture card's picture is already ZeroPlay's encoding. (Test mode keeps its
+        // pretend console's picture in the capture slot; that one is a console's stream.)
+        if self.capture.lock().unwrap().is_some() && !crate::test_mode::on() {
+            return direct(hub);
+        }
+        let mut state = self.android.lock().await;
+        if state.0.is_none() {
+            let quality = self.store.settings().quality;
+            let height = quality.height() as i32;
+            let width = (height * 16 / 9) & !1;
+            let kbps = quality.kbps();
+            let input = hub.media.clone();
+            let key_hub = hub.clone();
+            let source_key: Arc<dyn Fn() + Send + Sync> = Arc::new(move || key_hub.request_keyframe());
+            let handle = tokio::runtime::Handle::current();
+            let started = tokio::task::spawn_blocking(move || {
+                crate::android::start(input, source_key, handle, width, height, 60, kbps)
+            })
+            .await;
+            match started {
+                Ok(Ok(t)) => state.0 = Some(Arc::new(t)),
+                Ok(Err(e)) => {
+                    println!("[android] {e:#}; sending the console's stream as it is");
+                    return direct(hub);
+                }
+                Err(e) => {
+                    println!("[android] {e}; sending the console's stream as it is");
+                    return direct(hub);
+                }
+            }
+        }
+        let t = state.0.clone().unwrap();
+        state.1 += 1;
+        let media = t.out.subscribe();
+        let k = t.clone();
+        // A player that joins needs a key frame now.
+        k.keyframe();
+        AndroidFeed { media, keyframe: Arc::new(move || k.keyframe()), app: Some(self.clone()) }
+    }
+
+    async fn android_left(&self) {
+        let mut state = self.android.lock().await;
+        state.1 = state.1.saturating_sub(1);
+        if state.1 == 0 && state.0.take().is_some() {
+            println!("[android] no Android players: re-encoding stopped");
+        }
     }
 
     pub fn keyframe(&self) {

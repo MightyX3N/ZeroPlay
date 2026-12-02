@@ -14,7 +14,6 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 use zeroplay_xbox::session::MediaPacket;
 
-use crate::media::Hub as App;
 
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
@@ -165,14 +164,14 @@ fn message(kind: u8, key: bool, timestamp: u32, data: &[u8]) -> Vec<u8> {
 /// Starts with a key frame, and when the player's connection cannot keep up,
 /// drops frames until the next key frame instead of falling behind.
 pub fn spawn(
-    app: Arc<App>,
+    keyframe: Arc<dyn Fn() + Send + Sync>,
     mut media: broadcast::Receiver<MediaPacket>,
     to_page: mpsc::Sender<Vec<u8>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut depacketizer = Depacketizer::default();
         let mut need_key = true;
-        app.request_keyframe();
+        keyframe();
         loop {
             match media.recv().await {
                 Ok(MediaPacket::Video(packet)) => {
@@ -183,7 +182,7 @@ pub fn spawn(
                     if depacketizer.dropped != dropped {
                         // The frames after a lost one would smear: wait for a new key frame.
                         need_key = true;
-                        app.request_keyframe();
+                        keyframe();
                     }
                     for frame in frames {
                         if need_key && !frame.key {
@@ -194,7 +193,7 @@ pub fn spawn(
                             Ok(()) => need_key = false,
                             Err(mpsc::error::TrySendError::Full(_)) => {
                                 need_key = true;
-                                app.request_keyframe();
+                                keyframe();
                             }
                             Err(mpsc::error::TrySendError::Closed(_)) => return,
                         }
@@ -213,7 +212,7 @@ pub fn spawn(
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     need_key = true;
                     depacketizer = Depacketizer::default();
-                    app.request_keyframe();
+                    keyframe();
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             }

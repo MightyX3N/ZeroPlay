@@ -3273,7 +3273,7 @@ checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 
 [[package]]
 name = "zeroplay-server"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3296,7 +3296,7 @@ dependencies = [
 
 [[package]]
 name = "zeroplay-spike"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -3306,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "zeroplay-xbox"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "async-trait",
