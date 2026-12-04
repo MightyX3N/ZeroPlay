@@ -427,6 +427,12 @@ impl App {
             }
             return Ok(());
         }
+        // Already connecting to this console (a second tap, or two devices at once): one
+        // connection is enough. Two made the console show "remote play connected" twice and
+        // the first one was thrown away.
+        if matches!(&*self.stream.lock().unwrap(), Stream::Starting { console: id, .. } if id == console) {
+            return Ok(());
+        }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         *self.stream.lock().unwrap() = Stream::Starting { console: console.to_owned(), step: "Waking console".into() };
         *self.error.lock().unwrap() = None;

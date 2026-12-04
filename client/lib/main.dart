@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -9,7 +10,6 @@ import 'pads.dart';
 import 'screens/first.dart';
 import 'screens/shell.dart';
 import 'server.dart';
-import 'update.dart';
 import 'version.dart';
 import 'video.dart';
 
@@ -22,7 +22,6 @@ Future<void> main() async {
   await Video.i.load();
   Device.i.start();
   Pads.i.start();
-  if (!isWeb) Updates.i.check();
   final s = Server.i;
   if (Device.android) {
     try {
@@ -77,6 +76,20 @@ class ZeroPlay extends StatelessWidget {
               ...WidgetsApp.defaultActions,
               BackIntent: BackAction(),
             },
+            // On Android a text field kept the arrows for its cursor, so the remote could never
+            // leave it (Connect beside the address field was out of reach). There the arrows move
+            // between buttons, text fields included: the on-screen keyboard does the typing.
+            builder: (context, child) => kIsWeb || defaultTargetPlatform != TargetPlatform.android
+                ? child!
+                : Shortcuts(
+                    shortcuts: const {
+                      SingleActivator(LogicalKeyboardKey.arrowUp): DirectionalFocusIntent(TraversalDirection.up, ignoreTextFields: false),
+                      SingleActivator(LogicalKeyboardKey.arrowDown): DirectionalFocusIntent(TraversalDirection.down, ignoreTextFields: false),
+                      SingleActivator(LogicalKeyboardKey.arrowLeft): DirectionalFocusIntent(TraversalDirection.left, ignoreTextFields: false),
+                      SingleActivator(LogicalKeyboardKey.arrowRight): DirectionalFocusIntent(TraversalDirection.right, ignoreTextFields: false),
+                    },
+                    child: child!,
+                  ),
             navigatorKey: navigator,
             home: const Root(),
           ),

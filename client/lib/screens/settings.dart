@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/material.dart';
 
 import '../connect.dart';
@@ -293,7 +294,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Row2(title: 'ZeroPlay', value: appVersion),
           Row2(title: 'Server', value: '${s.hello?['version'] ?? ''}'),
           if (u.newer != null)
-            Row2(title: 'ZeroPlay ${u.newer} is out', sub: u.message ?? (u.canInstall ? 'Install it now' : 'Get it from GitHub releases'), onTap: u.canInstall ? u.install : null),
+            Row2(
+              title: 'ZeroPlay ${u.newer} is on the server',
+              sub: u.downloading ? 'Downloading · ${u.progressText}' : (u.message ?? (u.canInstall ? 'Install it now' : 'Get it from the server’s download page')),
+              onTap: u.canInstall ? u.install : (u.page != null ? () => launchUrl(Uri.parse(u.page!), mode: LaunchMode.externalApplication) : null),
+            ),
           _gap(ui),
           Text('Sharpen picture uses AMD FidelityFX Super Resolution 1 (MIT). The Xbox protocol is based on Greenlight and xbox-xcloud-player by UnknownSKL (MIT).', style: ui.t(15, c: Look.muted, h: 1.4)),
         ];

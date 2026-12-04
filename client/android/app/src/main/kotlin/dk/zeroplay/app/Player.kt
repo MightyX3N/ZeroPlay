@@ -146,7 +146,6 @@ class Player(private val channel: MethodChannel) {
         sharpener = null
         waitingForKey = true
         arrived.clear()
-        floorMs = Long.MAX_VALUE
     }
 
     /** SPS and PPS (with their start codes) from a key frame, for the decoder's setup. */
@@ -322,28 +321,6 @@ class Player(private val channel: MethodChannel) {
         }
     }
 
-    /** The shortest time from a frame arriving to it being shown since the decoder was set up:
-     *  what this device needs (it manages that right after catching up). */
-    private var floorMs = Long.MAX_VALUE
-    private var catchUpUntil = 0L
-
-    /**
-     * Frames that arrive faster than this device decodes them wait in line, and every frame after
-     * them is shown that much later; the delay never goes away by itself. When frames are shown
-     * clearly later than this device's own shortest time, the waiting frames are skipped and
-     * decoding starts again from a fresh key frame (the server sends one on request).
-     */
-    private fun keepUp(ms: Long, now: Long) {
-        floorMs = minOf(floorMs, ms)
-        if (ms > floorMs + 150 && now >= catchUpUntil) {
-            Log.i("ZeroPlay", "picture ${ms - floorMs} ms behind: skipping to the next key frame")
-            catchUpUntil = now + 1000
-            pending.clear()
-            waitingForKey = true
-            askKey()
-        }
-    }
-
     private fun shownFrame(pts: Long) {
         val now = SystemClock.elapsedRealtime()
         if (!shown) { shown = true; post("shown", null) }
@@ -351,7 +328,6 @@ class Player(private val channel: MethodChannel) {
         framesThisSecond++
         if (a != null) {
             val ms = now - a.first
-            keepUp(ms, now)
             delaySum += ms; delayCount++
             post("frame", mapOf("ts" to (a.second.toLong() and 0xffffffffL), "arrived" to ms.toDouble(), "shown" to 0.0))
         }
@@ -429,7 +405,13 @@ class Player(private val channel: MethodChannel) {
 
 /** The picture's own SurfaceView, placed by Flutter (hybrid composition). */
 class VideoView(context: Context, private val player: Player) : PlatformView, SurfaceHolder.Callback {
-    private val view = SurfaceView(context).apply { holder.addCallback(this@VideoView) }
+    private val view = SurfaceView(context).apply {
+        holder.addCallback(this@VideoView)
+        // The picture never takes focus: the app (and its controller handling) keeps it.
+        isFocusable = false
+        isFocusableInTouchMode = false
+        if (android.os.Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
+    }
     override fun getView(): View = view
     override fun dispose() = player.setSurface(null, 0, 0)
     override fun surfaceCreated(holder: SurfaceHolder) {}

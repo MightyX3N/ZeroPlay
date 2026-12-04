@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'connect.dart';
+import 'update.dart';
 
 /// One ZeroPlay server (the Docker one at home, or another added by address).
 class ServerInfo {
@@ -169,6 +170,7 @@ class Server extends ChangeNotifier {
     if (s == null) return;
     final r = await http.get(Uri.parse('${s.url}/api/hello')).timeout(const Duration(seconds: 8));
     hello = jsonDecode(r.body) as Map;
+    Updates.i.fromServer(s.url, hello!);
     notifyListeners();
   }
 

@@ -3,6 +3,7 @@
 //! profiles. It has no screens of its own: the ZeroPlay app is the screen,
 //! on every device (and in a browser, served from here).
 
+mod downloads;
 mod feeds;
 mod reencode;
 mod api;

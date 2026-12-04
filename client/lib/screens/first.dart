@@ -889,8 +889,6 @@ class VersionScreen extends StatelessWidget {
   const VersionScreen({super.key, required this.server});
   final String server;
 
-  static final _releases = Uri.parse('https://github.com/MightyX3N/ZeroPlay/releases/latest');
-
   @override
   Widget build(BuildContext context) {
     final ui = Ui.of(context);
@@ -905,21 +903,39 @@ class VersionScreen extends StatelessWidget {
           buttons: [
             Pill('Other server', autofocus: !appOlder, onTap: () => Server.i.forget(Server.i.current!)),
             if (appOlder && u.canInstall)
-              Pill('Update ZeroPlay', primary: true, autofocus: true, onTap: u.install)
-            else if (appOlder)
-              Pill('Get ZeroPlay $server', primary: true, autofocus: true, onTap: () => launchUrl(_releases, mode: LaunchMode.externalApplication)),
+              Pill(u.downloading ? 'Downloading…' : 'Update ZeroPlay', primary: true, autofocus: true, onTap: u.install)
+            else if (appOlder && u.page != null)
+              Pill('Get ZeroPlay $server', primary: true, autofocus: true, onTap: () => launchUrl(Uri.parse(u.page!), mode: LaunchMode.externalApplication)),
           ],
           child: Center(
             child: SizedBox(
               width: ui(820),
-              child: Text(
-                u.message ??
-                    (appOlder
-                        ? 'Update this app to $server to play. Android, Windows and Linux update from GitHub.'
-                        : 'Update the server to $appVersion to play: pull the image ghcr.io/mightyx3n/zeroplay:latest and restart the container.'),
-                textAlign: TextAlign.center,
-                style: ui.t(22, c: Look.soft, h: 1.5),
-              ),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(
+                  u.message ??
+                      (appOlder
+                          ? (u.page != null
+                              ? 'Update this app to $server to play. It comes from your server.'
+                              : 'Update this app to $server to play. This server has no app files: update the server to the newest ZeroPlay image.')
+                          : 'Update the server to $appVersion to play: pull the image ghcr.io/mightyx3n/zeroplay:latest and restart the container.'),
+                  textAlign: TextAlign.center,
+                  style: ui.t(22, c: Look.soft, h: 1.5),
+                ),
+                if (u.downloading) ...[
+                  SizedBox(height: ui(28)),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(ui(6)),
+                    child: LinearProgressIndicator(
+                      value: u.fraction,
+                      minHeight: ui(12),
+                      backgroundColor: Look.chip,
+                      color: Look.text,
+                    ),
+                  ),
+                  SizedBox(height: ui(14)),
+                  Text(u.progressText, style: ui.t(20, c: Look.soft)),
+                ],
+              ]),
             ),
           ),
         );

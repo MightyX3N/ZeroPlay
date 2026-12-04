@@ -12,6 +12,7 @@ zeroplay-xbox = { path = "../zeroplay-xbox" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
 argon2 = "0.5"
 futures-util = "0.3"

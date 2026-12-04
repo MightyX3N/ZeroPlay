@@ -33,7 +33,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/ws", get(control_upgrade))
-        .route("/media", get(media_upgrade));
+        .route("/media", get(media_upgrade))
+        .route("/download", get(crate::downloads::page))
+        .route("/download/{name}", get(crate::downloads::file));
     let api = match crate::test_mode::art_dir().filter(|_| crate::test_mode::on()) {
         Some(dir) => api.nest_service("/test-art", tower_http::services::ServeDir::new(dir)),
         None => api,
@@ -57,6 +59,11 @@ async fn hello(State(app): State<Arc<App>>) -> Json<Value> {
     Json(json!({
         "name": "ZeroPlay",
         "version": env!("CARGO_PKG_VERSION"),
+        // The app files this server offers (the apps update from here).
+        "downloads": crate::downloads::available(app.config.apps_dir.as_deref())
+            .iter()
+            .map(|(file, _, _, size)| json!({ "file": file, "size": size }))
+            .collect::<Vec<_>>(),
         "setup": app.store.needs_setup(),
         "profiles": app.store.profiles().iter().map(|p| json!({
             "id": p.id, "name": p.name, "color": p.color, "pin": p.pin.is_some(), "admin": p.admin,

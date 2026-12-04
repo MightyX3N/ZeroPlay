@@ -26,9 +26,14 @@ RUN sed -i 's/^Components: main$/Components: main non-free non-free-firmware/' /
 COPY --from=build /src/target/release/zeroplay-server /usr/local/bin/zeroplay-server
 # The ZeroPlay app built for browsers (`flutter build web` in client/ first; the Docker workflow does it).
 COPY client/build/web /usr/share/zeroplay/web
+# The apps of the same release (Android, Windows, Linux): offered at /download, and the apps
+# update themselves from here. The Docker workflow puts the release's files in client/build/apps
+# (an empty folder is fine: the server then offers none).
+COPY client/build/apps /usr/share/zeroplay/apps
 
 ENV ZEROPLAY_DATA=/data \
     ZEROPLAY_WEB=/usr/share/zeroplay/web \
+    ZEROPLAY_APPS=/usr/share/zeroplay/apps \
     ZEROPLAY_HTTP=0.0.0.0:8080 \
     ZEROPLAY_RTC_PORTS=50000-50009
 VOLUME /data

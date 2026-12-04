@@ -14,6 +14,9 @@ pub struct Config {
     pub rtc_ports: Vec<u16>,
     /// The app built for browsers, served to anyone who opens the server's address.
     pub web_dir: Option<PathBuf>,
+    /// The apps of the same release (Android, Windows, Linux), offered at /download and used to
+    /// update the apps from this server.
+    pub apps_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -28,6 +31,7 @@ impl Config {
             rtc_ports: parse_ports(&var("ZEROPLAY_RTC_PORTS").unwrap_or_else(|| "50000-50009".to_owned()))
                 .context("ZEROPLAY_RTC_PORTS must look like 50000-50009")?,
             web_dir: var("ZEROPLAY_WEB").map(PathBuf::from),
+            apps_dir: var("ZEROPLAY_APPS").map(PathBuf::from),
         })
     }
 }

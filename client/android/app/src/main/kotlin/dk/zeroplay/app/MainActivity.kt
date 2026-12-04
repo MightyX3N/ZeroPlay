@@ -13,6 +13,7 @@ import android.hardware.SensorManager
 import android.hardware.input.InputManager
 import android.net.Uri
 import android.os.Build
+import android.view.View
 import android.os.Bundle
 import android.os.Handler
 import android.provider.Settings
@@ -49,11 +50,23 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         fullScreen()
+        noFocusFrame(window.decorView)
+    }
+
+    /** Android draws a coloured frame around whatever view has focus; the app shows its own
+     *  focus, so the frame (seen around the whole app after a tap) is turned off. */
+    private fun noFocusFrame(v: View) {
+        if (Build.VERSION.SDK_INT >= 26) v.defaultFocusHighlightEnabled = false
+        if (v is android.view.ViewGroup) for (i in 0 until v.childCount) noFocusFrame(v.getChildAt(i))
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) fullScreen()
+        if (!hasFocus) releaseHeld()
+        if (hasFocus) {
+            fullScreen()
+            noFocusFrame(window.decorView)
+        }
     }
 
     /** No status or navigation bar: the whole screen is ZeroPlay's (a swipe shows them for a moment). */
@@ -66,18 +79,24 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
     }
 
     private var channel: MethodChannel? = null
+    /** How far an update download has got, for the progress bar. */
+    private var updates: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         VideoPlugin.attach(flutterEngine.dartExecutor.binaryMessenger, flutterEngine.platformViewsController.registry)
         val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zeroplay/android")
         channel = ch
+        updates = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zeroplay/update")
         watchGyros()
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
                 "caps" -> result.success(caps())
                 "playing" -> {
                     playing = call.arguments as Boolean
+                    // A key pressed on a page (A on a game) is released during the game, where
+                    // the app doesn't see it: release it for the app now.
+                    releaseHeld()
                     if (playing) {
                         repeat.removeCallbacksAndMessages(null)
                         heldX = 0
@@ -158,6 +177,35 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
     private fun fromController(source: Int, deviceId: Int): Boolean =
         isController(InputDevice.getDevice(deviceId))
 
+    /** Keys that are down now (for the app's own view), by key code. */
+    private val held = HashMap<Int, KeyEvent>()
+
+    /**
+     * When another screen takes over while a key is down (OK opening Android's settings, A
+     * starting something), its release goes to that screen and the app believed the key was
+     * still held: from then on the remote and controller did nothing until the screen was
+     * tapped. So the app is told those keys were released when it loses the screen.
+     */
+    private fun releaseHeld() {
+        val now = android.os.SystemClock.uptimeMillis()
+        for (down in held.values.toList()) {
+            super.dispatchKeyEvent(
+                KeyEvent(down.downTime, now, KeyEvent.ACTION_UP, down.keyCode, 0, down.metaState,
+                    down.deviceId, down.scanCode, down.flags or KeyEvent.FLAG_CANCELED, down.source),
+            )
+        }
+        held.clear()
+    }
+
+    /** A key event for the app's own view, keeping track of what is held. */
+    private fun toApp(e: KeyEvent): Boolean {
+        when (e.action) {
+            KeyEvent.ACTION_DOWN -> if (e.repeatCount == 0) held[e.keyCode] = e
+            KeyEvent.ACTION_UP -> held.remove(e.keyCode)
+        }
+        return super.dispatchKeyEvent(e)
+    }
+
     override fun dispatchKeyEvent(keyEvent: KeyEvent): Boolean {
         if (fromController(keyEvent.source, keyEvent.deviceId)) {
             // The gamepads package always hears it (so it knows what is held)...
@@ -166,7 +214,7 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
             if (playing && heard) return true
             // On a page or in the menu B is Back, the same Back the remote sends.
             if (!playing && keyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
-                return super.dispatchKeyEvent(
+                return toApp(
                     KeyEvent(
                         keyEvent.downTime, keyEvent.eventTime, keyEvent.action, KeyEvent.KEYCODE_BACK,
                         keyEvent.repeatCount, keyEvent.metaState, keyEvent.deviceId, keyEvent.scanCode,
@@ -175,7 +223,7 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
                 )
             }
         }
-        return super.dispatchKeyEvent(keyEvent)
+        return toApp(keyEvent)
     }
 
     override fun dispatchGenericMotionEvent(motionEvent: MotionEvent): Boolean {
@@ -387,7 +435,9 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
      */
     private fun installApk(url: String, result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            // Opened in ZeroPlay's own task (not a new one), so Android hands the remote back to
+            // ZeroPlay when it closes: from a new task it didn't until the screen was touched.
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
             result.success("allow")
             return
         }
@@ -407,7 +457,24 @@ class MainActivity : FlutterActivity(), GamepadsCompatibleActivity {
                     val total = conn.contentLengthLong
                     conn.inputStream.use { input ->
                         session.openWrite("zeroplay.apk", 0, total.coerceAtLeast(-1)).use { out ->
-                            input.copyTo(out, 1 shl 16)
+                            // Copies in pieces, telling the app how far it has got (a few times a second).
+                            val buf = ByteArray(1 shl 16)
+                            var done = 0L
+                            var told = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                done += n
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - told >= 200) {
+                                    told = now
+                                    val d = done
+                                    runOnUiThread { updates?.invokeMethod("progress", listOf(d, total)) }
+                                }
+                            }
+                            val d = done
+                            runOnUiThread { updates?.invokeMethod("progress", listOf(d, total)) }
                             session.fsync(out)
                         }
                     }
